@@ -27,11 +27,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"neotunnel/internal/instance"
 )
 
 // FetchMark is the socket mark of connections the daemon makes straight to
 // the internet, which the downloads redirect must leave alone.
-const FetchMark = 0x4e54f001
+var FetchMark = instance.Current().FetchMark
 
 const (
 	sniffWait = 5 * time.Second

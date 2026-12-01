@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"neotunnel/internal/engine"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/metrics"
 	"neotunnel/internal/sysctl"
 )
@@ -65,7 +66,7 @@ func doctorCmd() *cobra.Command {
 				success("BBR is on")
 			} else {
 				warn++
-				bad("BBR is off; run: sudo neotunnel boost")
+				bad("BBR is off; run: sudo %s boost", instance.Current().Command)
 			}
 			if v, _ := sysctl.Get("net.ipv4.ip_forward"); v == "1" {
 				success("IP forwarding is on")
@@ -111,7 +112,7 @@ func doctorCmd() *cobra.Command {
 			if warn == 0 {
 				success("everything looks healthy")
 			} else if !fix {
-				info("%d issue(s); run 'sudo neotunnel doctor --fix' to clean up what can be removed", warn)
+				info("%d issue(s); run 'sudo %s doctor --fix' to clean up what can be removed", warn, instance.Current().Command)
 			} else {
 				info("%d issue(s) remain (modules or tuning may need attention)", warn)
 			}

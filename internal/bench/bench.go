@@ -17,6 +17,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/probe"
 	"neotunnel/internal/traffic"
 )
@@ -96,7 +97,7 @@ type Candidate struct {
 
 // BenchPort is the port used to test tunnels wrapped in UDP (and, +3, the
 // TCP transport; +4 and +5, the connection tunnels).
-const BenchPort = 40417
+var BenchPort = uint16(instance.Current().BenchPort)
 
 // Candidates returns the tests for an IPv4 underlay between self and peer.
 func Candidates(self, peer string, selfAddr, peerAddr string) []Candidate {
@@ -104,7 +105,7 @@ func Candidates(self, peer string, selfAddr, peerAddr string) []Candidate {
 	i := 0
 	mk := func(name string, kind config.Kind, over string, port uint16) config.Tunnel {
 		i++
-		t := config.Tunnel{Name: name, Kind: kind, Over: over, Port: port, Key: 0x4e540000 + uint32(i), VNI: 0x4e5400 + uint32(i)}
+		t := config.Tunnel{Name: name, Kind: kind, Over: over, Port: port, Key: instance.Current().BenchKeyBase + uint32(i), VNI: instance.Current().BenchVNIBase + uint32(i)}
 		if over == "" {
 			t.Sides = sides
 		} else {
@@ -112,10 +113,10 @@ func Candidates(self, peer string, selfAddr, peerAddr string) []Candidate {
 		}
 		ki, _ := config.LookupKind(kind)
 		if ki.Carry4 {
-			t.Net4 = fmt.Sprintf("10.78.%d.0/30", i)
+			t.Net4 = fmt.Sprintf(instance.Current().BenchNet4, i)
 		}
 		if ki.Carry6 {
-			t.Net6 = fmt.Sprintf("fd4e:5400:%x::/64", i)
+			t.Net6 = fmt.Sprintf(instance.Current().BenchNet6, i)
 		}
 		return t
 	}
@@ -373,6 +374,9 @@ func Table(rs []Result) string {
 func (r *Runner) measureTunnel(ctx context.Context, tunnel string, t target) (probe.LatencyResult, float64, float64, error) {
 	before := engine.TunnelState(tunnel)
 	lat, up, down, err := r.measure(ctx, t)
+	if err != nil && lat.Sent > 0 && lat.Received == 0 && ctx.Err() == nil {
+		err = r.whyNoReplies(ctx, tunnel, err)
+	}
 	after := engine.TunnelState(tunnel)
 	if before.Exists && after.Exists && after.RxBytes >= before.RxBytes && after.TxBytes >= before.TxBytes {
 		d := traffic.Pair{Rx: after.RxBytes - before.RxBytes, Tx: after.TxBytes - before.TxBytes,

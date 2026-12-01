@@ -12,7 +12,8 @@ import (
 // tries them in order until one connects (remembering the one that did).
 // A connection tunnel's listener gets the same, after its own Port.
 
-// NewRelayPorts picks n random TCP ports (20000-59999) for t's relay or
+// NewRelayPorts picks n random TCP ports (20000-59999 for the default
+// instance; a named one's own range) for t's relay or
 // sessions, none of them used on this server for anything else NeoTunnel
 // knows of, nor reported taken by t's far server, and none in skip.
 func (s *State) NewRelayPorts(t Tunnel, n int, skip ...uint16) []uint16 {

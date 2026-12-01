@@ -54,6 +54,17 @@ func wgKeys(s LinkSpec) (priv, peer [32]byte, err error) {
 	return priv, wgPublic(other), nil
 }
 
+// WireGuardPrivateKey returns the private key of a side of a tunnel: a
+// router at that side that takes it (RouterOS: private-key=) needs no key
+// exchange at all.
+func WireGuardPrivateKey(t config.Tunnel, side int) (string, error) {
+	priv, err := wgPrivate(t.Secret, t.KeyName(), side)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(priv[:]), nil
+}
+
 // WireGuardPublicKey returns the public key of a side of a tunnel, to give
 // to a far end that is configured by hand.
 func WireGuardPublicKey(t config.Tunnel, side int) (string, error) {

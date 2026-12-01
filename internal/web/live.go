@@ -25,6 +25,7 @@ import (
 	"neotunnel/internal/guard"
 	"neotunnel/internal/health"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/metrics"
 	"neotunnel/internal/mikrotik"
@@ -120,7 +121,8 @@ func (l *Live) Overview() (Overview, error) {
 		Ciphers:  config.Ciphers(),
 		Defaults: st.D(),
 		NextName: manage.FreeName(st),
-		Install:  "curl -fsSL " + version.InstallURL + " | sudo bash",
+		Install:  "curl -fsSL " + version.InstallURL + " | sudo bash" + instanceInstallArgs(),
+		Instance: InstanceInfo(),
 		Repo:     version.RepoURL,
 		Channel:  version.Channel,
 		Time:     time.Now().UnixMilli(),
@@ -142,7 +144,7 @@ func (l *Live) Overview() (Overview, error) {
 	}
 	ov.ForgetDays = st.ForgetDays()
 	for _, g := range st.Gone {
-		ov.Gone = append(ov.Gone, GoneView{Name: g.Peer.Name, Address: g.Peer.Address, Since: g.Since.Unix(), Command: "neotunnel master forget " + st.Self})
+		ov.Gone = append(ov.Gone, GoneView{Name: g.Peer.Name, Address: g.Peer.Address, Since: g.Since.Unix(), Command: instance.Current().Command + " master forget " + st.Self})
 	}
 	if p := st.Panel; p != nil {
 		ov.Panel = PanelInfo{URL: PanelURL(st), Port: p.Port, User: p.User}
@@ -220,10 +222,8 @@ func tunnelViews(st *config.State, sums map[string]traffic.Summary, hs map[strin
 						v.Encrypt = "aes-gcm-128"
 					}
 				}
-				if bt.MTUProbe {
-					if a, err := netip.ParseAddr(v.FarIP); err == nil {
-						v.PathMTU = pmtu.Cached(a)
-					}
+				if a, err := netip.ParseAddr(v.FarIP); err == nil {
+					v.PathMTU = pmtu.Cached(a)
 				}
 			}
 		}
@@ -408,7 +408,7 @@ func commands(st *config.State) []CommandGroup {
 		cg.Commands = append(cg.Commands,
 			Command{"تانل 6to4 تا این سرور با فوروارد پورت 443", fmt.Sprintf("sudo neotunnel quick %s --address %s --forward 443", p.Name, p.Address), here},
 			Command{"تانل 6to4 روی پورت UDP دلخواه (مثلاً 3000)", fmt.Sprintf("sudo neotunnel quick %s --port 3000", p.Name), here},
-			Command{"تانل رمزنگاری‌شده (IPsec) با MTU خودکار", fmt.Sprintf("sudo neotunnel quick %s --encrypt aes-gcm-128 --mtu-probe", p.Name), here},
+			Command{"تانل رمزنگاری‌شده (IPsec)", fmt.Sprintf("sudo neotunnel quick %s --encrypt aes-gcm-128", p.Name), here},
 			Command{"تانل مبهم‌شده روی UDP (NeoObfs)", fmt.Sprintf("sudo neotunnel quick %s --obfs --port 8443", p.Name), here},
 			Command{"فوروارد 443 با رد کردن IP واقعی کاربر", fmt.Sprintf("sudo neotunnel quick %s --forward 443 --forward-mode transparent", p.Name), here},
 			Command{"مقایسه‌ی سرعت همه‌ی انواع تانل تا این سرور", "sudo neotunnel bench " + p.Name, here},
@@ -422,6 +422,17 @@ func commands(st *config.State) []CommandGroup {
 			}
 		}
 		g = append(g, cg)
+	}
+	// A named instance's commands run its own program.
+	if in := instance.Current(); in.Named() {
+		for i := range g {
+			for j := range g[i].Commands {
+				c := &g[i].Commands[j]
+				if rest, ok := strings.CutPrefix(c.Run, "sudo neotunnel"); ok {
+					c.Run = "sudo " + in.Command + rest
+				}
+			}
+		}
 	}
 	return g
 }
@@ -741,10 +752,12 @@ func MeasureMTU(ctx context.Context, st *config.State, name string, changed func
 	if err != nil {
 		return MTUReport{}, err
 	}
-	if pmtu.Save(remote, m) && bottom.MTUProbe && changed != nil {
+	if pmtu.Save(remote, m) && changed != nil {
 		changed()
 	}
-	rep := MTUReport{Remote: remote.String(), PathMTU: m, Current: engine.State(engine.Ifname(name)).MTU, Probing: bottom.MTUProbe,
+	// Tunnels follow the measurement unless their MTU was set by hand.
+	top, _ := tunnelByName(ts, name)
+	rep := MTUReport{Remote: remote.String(), PathMTU: m, Current: engine.State(engine.Ifname(name)).MTU, Probing: top.MTU == 0,
 		Overhead: stackOverhead(ts, stack, remote.Is6(), false)}
 	rep.Best = m - rep.Overhead
 	return rep, nil
@@ -879,12 +892,12 @@ func (l *Live) Check(ctx context.Context, req manage.TunnelRequest, all bool, sp
 		t := &defs[i]
 		ki, _ := config.LookupKind(t.Kind)
 		if ki.Carry4 {
-			t.Net4 = fmt.Sprintf("10.79.%d.0/30", i+1)
+			t.Net4 = fmt.Sprintf(instance.Current().CheckNet4, i+1)
 		}
 		if ki.Carry6 {
-			t.Net6 = fmt.Sprintf("fd4e:5700:%x::/64", i+1)
+			t.Net6 = fmt.Sprintf(instance.Current().CheckNet6, i+1)
 		}
-		t.Key, t.VNI = 0x4e570000+uint32(i), 0x4e5700+uint32(i)
+		t.Key, t.VNI = instance.Current().MarkCheck<<16+uint32(i), instance.Current().MarkCheck<<8+uint32(i)
 		if t.NeedsSecret() && t.Secret == "" {
 			t.Secret = config.NewSecret()
 		}
@@ -934,6 +947,33 @@ func publicOf(ts []config.Tunnel, t config.Tunnel, side int) string {
 			break
 		}
 		t = next
+	}
+	return ""
+}
+
+// InstanceView tells which NeoTunnel instance a panel belongs to, and the
+// names it owns on the server.
+type InstanceView struct {
+	Name     string `json:"name"` // "" = the default instance
+	Unit     string `json:"unit"`
+	Command  string `json:"command"`
+	IfPrefix string `json:"if_prefix"`
+	Tables   string `json:"nft_prefix"`
+	PortMin  int    `json:"port_min"`
+	PortMax  int    `json:"port_max"`
+}
+
+// InstanceInfo is this panel's instance.
+func InstanceInfo() InstanceView {
+	in := instance.Current()
+	return InstanceView{Name: in.Name, Unit: in.Unit, Command: in.Command, IfPrefix: in.IfPrefix, Tables: in.NftPrefix, PortMin: in.PortMin, PortMax: in.PortMax}
+}
+
+// instanceInstallArgs makes the installer install this instance ("" for
+// the default instance).
+func instanceInstallArgs() string {
+	if in := instance.Current(); in.Named() {
+		return " -s -- --instance " + in.Name
 	}
 	return ""
 }

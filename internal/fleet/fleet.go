@@ -18,6 +18,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/safe"
 	"neotunnel/internal/setuplink"
 	"neotunnel/internal/version"
@@ -126,6 +127,7 @@ func MakeSetup(id *identity.Identity, peer string) (Setup, error) {
 		Peer:        peer,
 		EnrollToken: token,
 		Revision:    st.Revision,
+		Instance:    instance.Current().Name,
 		Tunnels:     ts,
 		Forwards:    fs,
 	})
@@ -135,10 +137,16 @@ func MakeSetup(id *identity.Identity, peer string) (Setup, error) {
 	p, _ := st.Peer(peer)
 	s := Setup{
 		Peer: peer, Address: p.Address, Paired: p.Paired(), Key: key,
-		Apply: fmt.Sprintf("sudo neotunnel apply '%s'", key),
+		Apply: fmt.Sprintf("sudo %s apply '%s'", instance.Current().Command, key),
 	}
 	if token != "" {
-		s.GitHub = fmt.Sprintf("curl -fsSL %s | sudo bash -s -- --no-panel --no-menu && %s", version.InstallURL, s.Apply)
+		// A named instance's peers install the same instance, beside any
+		// default NeoTunnel there.
+		inst := ""
+		if in := instance.Current(); in.Named() {
+			inst = "--instance " + in.Name + " "
+		}
+		s.GitHub = fmt.Sprintf("curl -fsSL %s | sudo bash -s -- %s--no-panel --no-menu && %s", version.InstallURL, inst, s.Apply)
 	}
 	return s, nil
 }

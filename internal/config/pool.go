@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"neotunnel/internal/instance"
 )
 
 // AddressPool is a named range new tunnels take their inner addresses from:
@@ -23,12 +25,13 @@ type AddressPool struct {
 // Pool4, and this node's ULA for IPv6.
 const DefaultPool = "default"
 
-var builtinPools = []AddressPool{
-	{Name: DefaultPool, Net4: Pool4.String()},
-	{Name: "172", Net4: "172.27.0.0/16"},
-	{Name: "192", Net4: "192.168.77.0/24"},
-	{Name: "100", Net4: "100.77.0.0/16"},
-}
+var builtinPools = func() []AddressPool {
+	var out []AddressPool
+	for _, p := range instance.Current().Pools() {
+		out = append(out, AddressPool{Name: p[0], Net4: p[1]})
+	}
+	return out
+}()
 
 // BuiltinPool reports whether name is a ready-made pool, which can't be
 // changed or removed.

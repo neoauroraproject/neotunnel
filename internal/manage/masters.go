@@ -14,6 +14,7 @@ import (
 	"neotunnel/internal/engine"
 	"neotunnel/internal/fleet"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/service"
 )
 
@@ -223,7 +224,7 @@ func LeaveAll() []Cleanup {
 			err := fleet.Leave(context.Background(), id, p)
 			mu.Lock()
 			defer mu.Unlock()
-			c := Cleanup{Peer: p.Name, Command: "neotunnel master forget " + st.Self}
+			c := Cleanup{Peer: p.Name, Command: instance.Current().Command + " master forget " + st.Self}
 			if err != nil {
 				c.Error = err.Error()
 			}

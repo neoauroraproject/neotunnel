@@ -16,7 +16,7 @@ type Count struct {
 // ReadCounters returns the per-forward named counters, keyed by their nft
 // name (counterName(key) + "u" or "d"). Missing nft or table yields nil.
 func ReadCounters() map[string]Count {
-	out, err := exec.Command("nft", "-j", "list", "counters", "table", "inet", "neotunnel").Output()
+	out, err := exec.Command("nft", "-j", "list", "counters", "table", "inet", Table).Output()
 	if err != nil {
 		return nil
 	}

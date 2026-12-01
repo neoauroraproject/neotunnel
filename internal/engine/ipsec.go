@@ -6,6 +6,7 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/forward"
+	"neotunnel/internal/instance"
 )
 
 // IPsec for kernel tunnels works like MikroTik's ipsec-secret: the tunnel's
@@ -14,7 +15,8 @@ import (
 // there is no key exchange to fail or to block.
 
 // spiBase marks the SPIs NeoTunnel installs.
-const spiBase = 0x4e000000
+// (0x4e000000 for the default instance; a named one has its own.)
+var spiBase = instance.Current().SPIBase
 
 // espSA is one direction of a tunnel's ESP: from side `from` to the other.
 type espSA struct {

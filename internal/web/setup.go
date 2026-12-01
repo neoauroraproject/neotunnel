@@ -23,15 +23,28 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 )
 
-const (
-	portMin = 20000
-	portMax = 60000
+// The range a random panel port comes from (20000-60000 for the default
+// instance; a named one has its own, apart from it).
+var (
+	portMin = instance.Current().PortMin
+	portMax = instance.Current().PortMax
 )
 
 // reserved ports the panel must never take.
-var reserved = map[int]bool{7710: true, 7711: true}
+var reserved = func() map[int]bool {
+	in := instance.Current()
+	if !in.Named() {
+		return map[int]bool{7710: true, 7711: true}
+	}
+	out := map[int]bool{in.LegacyAgentPort: true}
+	for _, p := range in.FixedPorts() {
+		out[p] = true
+	}
+	return out
+}()
 
 // PortFree reports whether a TCP port can be listened on right now.
 func PortFree(port int) bool {
@@ -46,7 +59,7 @@ func PortFree(port int) bool {
 	return true
 }
 
-// RandomPort picks a free port in [20000, 60000).
+// RandomPort picks a free port in [portMin, portMax).
 func RandomPort() (int, error) {
 	for i := 0; i < 200; i++ {
 		p := portMin + mrand.IntN(portMax-portMin)

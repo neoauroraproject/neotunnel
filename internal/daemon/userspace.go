@@ -239,7 +239,7 @@ const (
 	// historySaveEvery is how often the graphs history is written; at most
 	// this much of it is lost if the server loses power.
 	historySaveEvery = 5 * time.Minute
-	probeEvery       = 5 * time.Minute
+	probeEvery       = time.Minute // new tunnels are measured within a minute
 	probeMaxAge      = 30 * time.Minute
 )
 
@@ -334,8 +334,8 @@ func account(ctx context.Context, store *traffic.Store, ms *metrics.Store, tr *h
 	}
 }
 
-// probeMTUs keeps path MTU measurements fresh for tunnels that ask for it,
-// and triggers a reconcile when one changed.
+// probeMTUs keeps the path MTU to every tunnel's far end measured, and
+// triggers a reconcile when one changed.
 func probeMTUs(ctx context.Context, changed func()) {
 	t := time.NewTicker(probeEvery)
 	defer t.Stop()
@@ -343,7 +343,7 @@ func probeMTUs(ctx context.Context, changed func()) {
 		if st, err := config.Load(); err == nil {
 			ts, _ := st.Effective()
 			for _, tn := range ts {
-				if !tn.MTUProbe || tn.Over != "" {
+				if tn.Over != "" {
 					continue
 				}
 				me := 0

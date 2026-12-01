@@ -20,7 +20,7 @@ func TestFetchBuild(t *testing.T) {
 		t.Fatalf("relays %+v fetch %+v", rs.Relays, rs.Fetch)
 	}
 	r := rs.Relays[0]
-	if r.Port != config.FetchPort || r.Socks || !r.FetchStrict || !strings.Contains(r.FetchSites, "github.com") ||
+	if int(r.Port) != config.FetchPort || r.Socks || !r.FetchStrict || !strings.Contains(r.FetchSites, "github.com") ||
 		!strings.Contains(r.FetchSites, "example.org") || r.Via.Exit.String() != "10.77.0.2:7712" {
 		t.Errorf("relay %+v", r)
 	}

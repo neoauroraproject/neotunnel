@@ -15,6 +15,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/forward"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/neoexit"
 	"neotunnel/internal/service"
@@ -79,7 +80,7 @@ func menu() error {
 	(&session{t: t}).main()
 	t.cooked()
 	fmt.Print(clearScreen())
-	fmt.Println(dim("  NeoTunnel menu closed. Open it again with: ") + bold("neotunnel"))
+	fmt.Println(dim("  NeoTunnel menu closed. Open it again with: ") + bold(instance.Current().Command))
 	return nil
 }
 

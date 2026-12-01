@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/version"
 )
 
@@ -63,10 +64,15 @@ func Watch(exe, want string) error {
 		return err
 	}
 	os.Remove(okPath())
-	unit := "neotunnel-upgrade-watch-" + strconv.FormatInt(time.Now().Unix(), 10)
-	out, err := exec.Command("systemd-run", "--unit="+unit, "--collect", "--quiet",
-		"--description=NeoTunnel: undo the upgrade to "+want+" if it doesn't come back",
-		Previous(exe), "upgrade-watch", "--version", want, "--exe", exe).CombinedOutput()
+	in := instance.Current()
+	unit := in.Unit + "-upgrade-watch-" + strconv.FormatInt(time.Now().Unix(), 10)
+	args := []string{"--unit=" + unit, "--collect", "--quiet",
+		"--description=NeoTunnel: undo the upgrade to " + want + " if it doesn't come back", Previous(exe)}
+	if in.Named() {
+		args = append(args, "--"+instance.Flag, in.Name)
+	}
+	args = append(args, "upgrade-watch", "--version", want, "--exe", exe)
+	out, err := exec.Command("systemd-run", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -132,5 +138,5 @@ func RunWatch(want, exe string, deadline time.Duration) error {
 	}
 	b, _ := json.Marshal(Failed{Version: want, At: time.Now().Unix()})
 	os.WriteFile(failedPath(), b, 0o600)
-	return exec.Command("systemctl", "restart", "neotunnel").Run()
+	return exec.Command("systemctl", "restart", instance.Current().Unit).Run()
 }

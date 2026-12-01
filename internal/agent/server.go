@@ -23,6 +23,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/mtr"
 	"neotunnel/internal/probe"
 	"neotunnel/internal/safe"
@@ -168,7 +169,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 			return errors.New("unknown peer")
 		}
 		if !validEnroll(*p, req.Token) {
-			return errors.New("invalid or expired enrollment token; show a new connect command on the main server: neotunnel peer connect " + req.Name)
+			return errors.New("invalid or expired enrollment token; show a new connect command on the main server: " + instance.Current().Command + " peer connect " + req.Name)
 		}
 		p.PublicKey = key
 		p.EnrollToken, p.EnrollExpires = "", time.Time{}
@@ -244,13 +245,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentBusy are this node's agent ports, in BusyPorts' form, so a master
-// never puts a TCP tunnel on them.
+// never puts a TCP tunnel on them, and the ports other programs listen on
+// here (X-UI's inbounds...), which a tunnel would fight them for.
 func agentBusy(st *config.State) []string {
 	var out []string
 	for _, p := range st.AgentPorts() {
 		out = append(out, fmt.Sprintf("tcp/%d", p))
 	}
-	return out
+	return append(out, st.OtherListeners()...)
 }
 
 // LocalStatus reports this node's tunnels and counters.

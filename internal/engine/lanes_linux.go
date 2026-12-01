@@ -8,6 +8,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"neotunnel/internal/instance"
 	"neotunnel/internal/sysctl"
 )
 
@@ -25,7 +26,8 @@ import (
 // using the inner addresses, so they work unchanged.
 
 // laneProto marks the routes NeoTunnel owns for lanes.
-const laneProto = netlink.RouteProtocol(77)
+// (77 for the default instance; a named one has its own.)
+var laneProto = netlink.RouteProtocol(instance.Current().LaneProto)
 
 // IPv6 refuses device-only next hops in a multipath route, so each lane
 // also holds a fixed link-local address for its side (fe80::4e54:1 or :2)

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+
+	"neotunnel/internal/instance"
 )
 
 // Sockets lists the ports programs listen on (TCP listen, unconnected UDP),
@@ -188,7 +190,7 @@ func PublicIfaces(address string) []string {
 	}
 	var out []string
 	for n := range set {
-		if !strings.HasPrefix(n, "nt-") && n != "lo" {
+		if !strings.HasPrefix(n, instance.Current().IfPrefix) && !siblingIfname(n) && n != "lo" {
 			out = append(out, n)
 		}
 	}
@@ -247,4 +249,15 @@ func Dropped() (packets, bytes uint64) {
 		bytes, _ = strconv.ParseUint(string(m[2]), 10, 64)
 	}
 	return packets, bytes
+}
+
+// siblingIfname reports whether n is a tunnel of another NeoTunnel
+// instance on this server (never a public interface to guard).
+func siblingIfname(n string) bool {
+	for _, s := range instance.Siblings() {
+		if s.OwnsIfname(n) {
+			return true
+		}
+	}
+	return false
 }

@@ -53,7 +53,7 @@ import (
 
 // RelayPort is where nodes accepted relay connections before each tunnel
 // had ports of its own.
-const RelayPort = config.LegacyRelayPort
+var RelayPort = int(config.LegacyRelayPort)
 
 const (
 	streamVersion = 1

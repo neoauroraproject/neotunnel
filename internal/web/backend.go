@@ -182,9 +182,11 @@ type Overview struct {
 	Safe       *SafeView       `json:"safe,omitempty"`      // a safe change waiting for confirmation
 	SafeLast   *safe.Outcome   `json:"safe_last,omitempty"` // how the last one ended
 	Install    string          `json:"install"`             // one-line installer for a new server
-	Repo       string          `json:"repo"`
-	Channel    string          `json:"channel"`
-	Time       int64           `json:"time"` // unix ms, for rate calculation
+	// Instance is which NeoTunnel instance this panel belongs to.
+	Instance InstanceView `json:"instance"`
+	Repo     string       `json:"repo"`
+	Channel  string       `json:"channel"`
+	Time     int64        `json:"time"` // unix ms, for rate calculation
 }
 
 type NodeInfo struct {

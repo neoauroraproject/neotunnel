@@ -47,7 +47,7 @@ func originalDst(c *net.TCPConn) (netip.AddrPort, bool) {
 func markSocket(network, address string, c syscall.RawConn) error {
 	var serr error
 	err := c.Control(func(fd uintptr) {
-		serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, FetchMark)
+		serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, int(FetchMark))
 	})
 	if err != nil {
 		return err

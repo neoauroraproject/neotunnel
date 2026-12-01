@@ -6,10 +6,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+
+	"neotunnel/internal/instance"
 )
 
 // Pool4 is where inner IPv4 /30s are carved from.
-var Pool4 = netip.MustParsePrefix("10.77.0.0/16")
+var Pool4 = netip.MustParsePrefix(instance.Current().Pool4)
 
 // ULA returns this node's IPv6 ULA /48 (RFC 4193), creating it on first use.
 func (s *State) ULA() netip.Prefix {
@@ -143,7 +145,7 @@ func (s *State) Allocate(t *Tunnel) error {
 
 // keyFor derives a stable non-zero GRE key / VNI from a tunnel name.
 func keyFor(name string) uint32 {
-	h := sha256.Sum256([]byte("neotunnel/" + name))
+	h := sha256.Sum256([]byte(instance.Current().KeySalt + name))
 	if k := binary.BigEndian.Uint32(h[:4]); k != 0 {
 		return k
 	}

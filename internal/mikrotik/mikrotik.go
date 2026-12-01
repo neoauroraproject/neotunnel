@@ -112,17 +112,28 @@ func Commands(st *config.State, name string) (string, error) {
 			return "", fmt.Errorf("tunnel %s runs on UDP port %d (FOU), which RouterOS does not support; remove the port", t.Name, s.Port)
 		}
 		under6 := s.Remote.Is6()
+		// RouterOS GRE, IPIP and 6to4 send keepalives (10s,10) by default,
+		// which come back only once a Linux end lets them; with them off
+		// the tunnel is up as soon as packets pass.
+		noKeepalive := func(menu string) {
+			w("/interface %s set [find name=%s] !keepalive", menu, ifname)
+		}
 		switch t.Kind {
 		case config.KindSIT:
 			w("/interface 6to4 add name=%s remote-address=%s%s mtu=%d%s %s", ifname, remote, localArg, s.MTU, dscp, comment)
+			noKeepalive("6to4")
 		case config.KindIPIP:
 			w("/interface ipip add name=%s remote-address=%s%s mtu=%d%s %s", ifname, remote, localArg, s.MTU, dscp, comment)
+			noKeepalive("ipip")
 		case config.KindGRE:
 			w("/interface gre add name=%s remote-address=%s%s mtu=%d%s %s", ifname, remote, localArg, s.MTU, dscp, comment)
+			noKeepalive("gre")
 		case config.KindIP6GRE:
 			w("/interface gre6 add name=%s remote-address=%s%s mtu=%d%s %s", ifname, remote, localArg, s.MTU, dscp, comment)
+			noKeepalive("gre6")
 		case config.KindIPIP6, config.KindIP6IP6:
 			w("/interface ipipv6 add name=%s remote-address=%s%s mtu=%d%s %s", ifname, remote, localArg, s.MTU, dscp, comment)
+			noKeepalive("ipipv6")
 		case config.KindEoIP:
 			if s.Port != 0 {
 				return "", fmt.Errorf("tunnel %s runs EoIP on UDP port %d, which only NeoTunnel speaks; remove the port for a MikroTik", t.Name, s.Port)
@@ -175,18 +186,26 @@ func Commands(st *config.State, name string) (string, error) {
 					allowed = append(allowed, netip.PrefixFrom(p.Addr(), p.Addr().BitLen()).String())
 				}
 			}
-			// The router generates its own private key when the interface
-			// is created; NeoTunnel needs the matching public key.
-			w("/interface wireguard add name=%s listen-port=%d mtu=%d %s", ifname, s.Port, s.MTU, comment)
+			if t.PeerKey != "" {
+				// The router keeps its own key; NeoTunnel was given its public key.
+				w("/interface wireguard add name=%s listen-port=%d mtu=%d %s", ifname, s.Port, s.MTU, comment)
+			} else {
+				// The router takes the key NeoTunnel expects of it, derived
+				// from the tunnel's secret like a NeoTunnel far end's: no
+				// key to copy back.
+				priv, err := engine.WireGuardPrivateKey(t, 1-me)
+				if err != nil {
+					return "", err
+				}
+				w("/interface wireguard add name=%s listen-port=%d mtu=%d private-key=\"%s\" %s", ifname, s.Port, s.MTU, priv, comment)
+			}
 			w("/interface wireguard peers add interface=%s public-key=\"%s\" endpoint-address=%s endpoint-port=%d allowed-address=%s%s %s",
 				ifname, pub, remote, s.Port, strings.Join(allowed, ","), ka, comment)
 			if t.PeerKey != "" {
 				w("# NeoTunnel expects the router's public key %s;", t.PeerKey)
 				w("# if the router made a different one, give NeoTunnel this key as the peer key:")
-			} else {
-				w("# give NeoTunnel the router's public key (peer key):")
+				w(":put [/interface wireguard get %s public-key]", ifname)
 			}
-			w(":put [/interface wireguard get %s public-key]", ifname)
 		case config.KindGRETAP, config.KindIP6GRETAP:
 			return "", fmt.Errorf("RouterOS has no GRETAP; for an Ethernet tunnel to a MikroTik use EoIP, VXLAN or L2TPv3")
 		default:

@@ -21,14 +21,15 @@ import (
 // settingsFlags registers the advanced tunnel options on a command.
 func settingsFlags(f *pflag.FlagSet, s *manage.Settings) {
 	f.IntVar(&s.MTU, "mtu", 0, "MTU of the tunnel (default: computed from the overhead)")
-	f.BoolVar(&s.MTUProbe, "mtu-probe", false, "measure the path MTU to the far end and size the tunnel from it")
+	f.BoolVar(&s.MTUProbe, "mtu-probe", false, "no longer needed: every tunnel is sized from the measured path MTU")
+	f.MarkHidden("mtu-probe")
 	f.Uint8Var(&s.TTL, "ttl", 0, "TTL of the outer packets (default 255)")
 	f.StringVar(&s.Encrypt, "encrypt", "", "kernel IPsec on the outer packets (a TCP tunnel seals its stream instead): aes-gcm-128, aes-gcm-256, chacha20-poly1305; or auto: start plain and, while traffic doesn't pass, try each of them and then NeoObfs in turn")
 	f.BoolVar(&s.NoDF, "no-pmtud", false, "turn path MTU discovery off (nopmtudisc): outer packets don't set DF themselves, so the path may fragment them (SIT, IPIP, GRE, GRETAP, EoIP over IPv4)")
 	f.BoolVar(&s.IgnoreDF, "ignore-df", false, "with --no-pmtud on GRE and GRETAP over IPv4: fragment oversized packets even when the inner packet sets DF")
 	f.IntVar(&s.Padding, "padding", 0, "NeoObfs: up to this many random padding bytes per packet (0-255)")
 	f.IntVar(&s.Keepalive, "keepalive", 0, "WireGuard/NeoObfs keepalive in seconds (-1 = off, default 25)")
-	f.StringVar(&s.PeerKey, "peer-key", "", "WireGuard: the far end's public key, when it doesn't run NeoTunnel")
+	f.StringVar(&s.PeerKey, "peer-key", "", "WireGuard: the far end's public key, when it keeps a key of its own (without it a router takes the key in 'neotunnel tunnel mikrotik')")
 	f.StringVar(&s.Profile, "profile", "", "speed profile: lean (low latency, light traffic), balanced (default) or max (heavy traffic, uses every CPU core)")
 	f.IntVar(&s.Lanes, "lanes", 0, fmt.Sprintf("GRE/GRETAP to a NeoTunnel server: run on this many parallel tunnels (1-%d), each flow on one, to use more CPU cores", config.MaxLanes))
 	f.BoolVar(&s.Reverse, "reverse", false, "connection tunnels (tcpmux, tlsmux): this server listens and the far one connects to it, like FRP, for a path that only lets connections in")
@@ -83,7 +84,7 @@ func tunnelSetCmd() *cobra.Command {
 		Use:   "set <name>",
 		Short: "Change a tunnel's advanced settings (MTU, encryption, TTL, port, ...)",
 		Example: `  neotunnel tunnel set t1 --encrypt aes-gcm-128
-  neotunnel tunnel set t1 --mtu-probe
+  neotunnel tunnel set t1 --mtu 0
   neotunnel tunnel set t1 --mtu 1400 --ttl 64`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

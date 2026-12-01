@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/version"
 )
 
@@ -32,10 +33,20 @@ const (
 	releaseAPI   = "https://api.github.com/repos/" + version.Repo + "/releases/latest"
 	releaseTTL   = 30 * time.Minute
 	releaseRetry = 2 * time.Minute // after a failed check
-	// updateLog keeps the installer's output, for the panel when an update
-	// doesn't come back.
-	updateLog = "/var/log/neotunnel-update.log"
 )
+
+// updateLog keeps the installer's output, for the panel when an update
+// doesn't come back (one per instance).
+var updateLog = instance.Current().Update
+
+// InstanceArgs are the installer's arguments that keep a named instance's
+// update to that instance ("" for the default instance).
+func InstanceArgs() string {
+	if in := instance.Current(); in.Named() {
+		return " --instance " + in.Name
+	}
+	return ""
+}
 
 // Release is what the panel shows about updates.
 type Release struct {
@@ -189,11 +200,12 @@ func (u *updater) start(ctx context.Context) (Release, error) {
 		return rel, fmt.Errorf("این سرور همین حالا نسخه‌ی %s را دارد", rel.Current)
 	}
 	if _, err := exec.LookPath("systemd-run"); err != nil {
-		return rel, errors.New("systemd-run روی این سرور نیست؛ از ترمینال به‌روز کنید: sudo neotunnel update")
+		return rel, errors.New("systemd-run روی این سرور نیست؛ از ترمینال به‌روز کنید: sudo " + instance.Current().Command + " update")
 	}
-	unit := "neotunnel-update-" + strconv.FormatInt(time.Now().Unix(), 10)
-	script := fmt.Sprintf("set -o pipefail; { date; curl -fsSL %s | bash -s -- --no-menu --version %s; } >%s 2>&1",
-		version.InstallURL, rel.Latest, updateLog)
+	in := instance.Current()
+	unit := in.Unit + "-update-" + strconv.FormatInt(time.Now().Unix(), 10)
+	script := fmt.Sprintf("set -o pipefail; { date; curl -fsSL %s | bash -s -- --no-menu --version %s%s; } >%s 2>&1",
+		version.InstallURL, rel.Latest, InstanceArgs(), updateLog)
 	out, err := exec.Command("systemd-run", "--unit="+unit, "--collect", "--quiet",
 		"--description=NeoTunnel update to "+rel.Latest, "/bin/bash", "-c", script).CombinedOutput()
 	if err != nil {

@@ -227,14 +227,15 @@ func startPanel(id *identity.Identity, store *traffic.Store, history *metrics.St
 }
 
 // fixClashes moves our tunnels off what a peer reports taken there by
-// another main server's tunnels (see manage.FixClashes).
+// another main server's tunnels or by other programs (X-UI...), and off
+// ports forwards or other programs use here (see manage.FixClashes).
 func fixClashes() {
 	st, err := config.Load()
 	if err != nil {
 		return
 	}
 	for _, p := range st.Peers {
-		if !p.Paired() || (len(p.Busy) == 0 && len(p.BusyPorts) == 0) {
+		if !p.Paired() {
 			continue
 		}
 		moved, ch, err := manage.FixClashes(p.Name)
@@ -243,7 +244,7 @@ func fixClashes() {
 			continue
 		}
 		if len(moved) > 0 {
-			log.Printf("%s uses their addresses or ports for another main server's tunnels; moved %v (%d error(s))", p.Name, moved, len(ch.Errors))
+			log.Printf("tunnels to %s clashed with addresses or ports used for something else there or here; moved %v (%d error(s))", p.Name, moved, len(ch.Errors))
 		}
 	}
 }

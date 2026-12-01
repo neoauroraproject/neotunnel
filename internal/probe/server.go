@@ -13,10 +13,15 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"neotunnel/internal/instance"
 )
 
+// DefaultPort is where the probe server listens (7711 for the default
+// instance).
+var DefaultPort = instance.Current().ProbePort
+
 const (
-	DefaultPort = 7711
 	tokenLen    = 16
 	maxTestTime = 60 * time.Second
 )

@@ -18,7 +18,7 @@ func quickCmd() *cobra.Command {
 		Short: "One step: tunnel to a peer (6to4 by default) with optional port forwarding",
 		Example: `  neotunnel quick germany --address 203.0.113.10 --forward 443,8443
   neotunnel quick germany --address 198.51.100.7 --port 3000 --forward 2053 --forward-to 443
-  neotunnel quick germany --encrypt aes-gcm-128 --mtu-probe
+  neotunnel quick germany --encrypt aes-gcm-128
   neotunnel quick germany --encrypt auto --pool 172
   neotunnel quick germany --mode gre --no-pmtud --pool4 10.20.0.0/24
   neotunnel quick germany --obfs --port 8443 --padding 32

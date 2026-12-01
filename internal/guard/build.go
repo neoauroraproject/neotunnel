@@ -6,11 +6,25 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/forward"
+	"neotunnel/internal/instance"
 )
 
 // Peers are the addresses let in whole: this server's peers, the far ends
 // of its tunnels, and the servers that manage it.
 func Peers(st *config.State) []netip.Addr {
+	out := peersOf(st)
+	// The other NeoTunnel instances' peers: their tunnels must get through
+	// this instance's firewall too.
+	for _, s := range instance.Siblings() {
+		if other, err := config.LoadDir(s.Dir); err == nil {
+			out = append(out, peersOf(other)...)
+		}
+	}
+	return out
+}
+
+// peersOf is Peers for one state, without the siblings.
+func peersOf(st *config.State) []netip.Addr {
 	var out []netip.Addr
 	add := func(s string) {
 		if h, _, err := net.SplitHostPort(s); err == nil {

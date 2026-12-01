@@ -1744,7 +1744,7 @@
   }
 
   function tunnelDetail(t) {
-    const st = S.tset[t.name] || (S.tset[t.name] = Object.assign({ port: t.base_port || "" }, t.settings, { pmtud: t.settings.ignore_df ? "ignore" : t.settings.no_df ? "off" : "on", mtuMode: t.settings.mtu ? "manual" : t.settings.mtu_probe ? "probe" : "auto", rate: t.limits.rate_mbit || "", quota: t.limits.quota_gb || "", queue: t.limits.queue_mbit || "", queueOn: !!t.limits.queue_mbit }));
+    const st = S.tset[t.name] || (S.tset[t.name] = Object.assign({ port: t.base_port || "" }, t.settings, { pmtud: t.settings.ignore_df ? "ignore" : t.settings.no_df ? "off" : "on", mtuMode: t.settings.mtu ? "manual" : "auto", rate: t.limits.rate_mbit || "", quota: t.limits.quota_gb || "", queue: t.limits.queue_mbit || "", queueOn: !!t.limits.queue_mbit }));
     const base = (t.stack && t.stack[0]) || { kind: t.kind };
     const crypto = ["wireguard", "obfs"].includes(base.kind) && !t.auto_encrypt;
     const autoOpt = html`<option value="auto" ${st.encrypt === "auto" ? "selected" : ""}>خودکار (هرچه رد شود)</option>`;
@@ -1859,9 +1859,9 @@
     if (st.pmtud === "ignore" && !canIgnore) st.pmtud = "off";
     const pm = st.pmtud || "on";
     return html`<div class="field"><span class="lbl">MTU</span>
-        <div class="seg" role="radiogroup">${[["auto", "خودکار"], ["probe", "اندازه‌گیری مسیر"], ["manual", "دستی"]].map(([v, l]) => html`<button type="button" role="radio" aria-checked="${mm === v}" class="${mm === v ? "on" : ""}" data-act="set" data-path="${path}.mtuMode" data-value="${v}">${l}</button>`)}</div>
+        <div class="seg" role="radiogroup">${[["auto", "خودکار (اندازه‌گیری مسیر)"], ["manual", "دستی"]].map(([v, l]) => html`<button type="button" role="radio" aria-checked="${mm === v}" class="${mm === v ? "on" : ""}" data-act="set" data-path="${path}.mtuMode" data-value="${v}">${l}</button>`)}</div>
         ${mm === "manual" ? html`<input class="input ltr" type="number" min="576" max="9000" data-bind="${path}.mtu" value="${st.mtu || ""}" placeholder="1400" aria-label="MTU">` : ""}
-        <span class="help">${mm === "auto" ? "از ۱۵۰۰ و سربار همه‌ی لایه‌ها حساب می‌شود." : mm === "probe" ? "NeoTunnel با بسته‌های بدون شکستن، MTU واقعی مسیر تا مقصد را پیدا می‌کند، هر ۳۰ دقیقه دوباره می‌سنجد و تانل را با آن تنظیم می‌کند." : "فقط وقتی مقدار درست را می‌دانید."}</span></div>
+        <span class="help">${mm === "auto" ? "NeoTunnel با بسته‌های بدون شکستن، MTU واقعی مسیر تا سرور مقابل را پیدا می‌کند، هر ۳۰ دقیقه دوباره می‌سنجد و تانل را با آن و سربار همه‌ی لایه‌ها تنظیم می‌کند. تا اولین اندازه‌گیری، ۱۵۰۰ فرض می‌شود." : "فقط وقتی مقدار درست را می‌دانید."}</span></div>
       <div class="grid2">
         ${noPort ? "" : html`<div class="field"><label>پورت ${kind === "tcp" ? "TCP" : "UDP"}${editing ? "" : " (اختیاری)"}</label><div class="pf"><input class="input ltr" type="number" min="1" max="65535" data-bind="${path}.port" value="${st.port || ""}" placeholder="${["obfs", "wireguard", "tcp"].includes(kind) ? "خودکار" : "پروتکل خام"}"><button type="button" class="btn sm" data-act="random-port" data-path="${path}.port" data-proto="${kind === "tcp" ? "tcp" : "udp"}" title="یک پورت آزاد تصادفی بین ۲۰۰۰۰ و ۶۰۰۰۰">${I.dice(14)} تصادفی</button></div>
           <span class="help">${PROTO[kind] && (PROTO[kind].udp || PROTO[kind].tcp) || kind === "obfs" || kind === "wireguard" ? "پورتی که دو سر روی آن گوش می‌دهند." : "خالی = پروتکل خام (سریع‌ترین). با پورت، تانل داخل UDP می‌رود؛ وقتی مسیر پروتکل 41 یا 47 را می‌بندد."}</span></div>`}
@@ -1869,7 +1869,7 @@
         ${kind === "obfs" ? html`<div class="field"><label>Padding (بایت)</label><input class="input ltr" type="number" min="0" max="255" data-bind="${path}.padding" value="${st.padding || ""}" placeholder="0"><span class="help">تا این تعداد بایت تصادفی به هر بسته اضافه می‌شود تا اندازه‌ها چیزی را لو ندهند. هزینه‌اش همین مقدار از MTU است.</span></div>` : ""}
         ${["obfs", "wireguard", "eoip"].includes(kind) ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="25"><span class="help">نگه‌داشتن مسیر NAT باز؛ ‎-1 یعنی خاموش.</span></div>` : ""}
         ${kind === "tcp" ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="15"><span class="help">اتصالی که سه برابر این مدت ساکت بماند قطع و دوباره برقرار می‌شود؛ ‎-1 یعنی فقط keepalive خود TCP.</span></div>` : ""}
-        ${kind === "wireguard" ? html`<div class="field full"><label>کلید عمومی طرف مقابل</label><input class="input ltr" data-bind="${path}.peer_key" value="${st.peer_key || ""}" placeholder="فقط وقتی آن طرف NeoTunnel ندارد"><span class="help">برای میکروتیک یا هر WireGuard دیگر؛ بین دو سرور NeoTunnel کلیدها خودکار ساخته می‌شوند.</span></div>` : ""}
+        ${kind === "wireguard" ? html`<div class="field full"><label>کلید عمومی طرف مقابل</label><input class="input ltr" data-bind="${path}.peer_key" value="${st.peer_key || ""}" placeholder="اختیاری"><span class="help">فقط وقتی دستگاه مقابل کلید خودش را نگه می‌دارد. خالی بگذارید تا کلید میکروتیک هم از رمز تانل ساخته شود و در «دستورهای میکروتیک» بیاید؛ بین دو سرور NeoTunnel کلیدها خودکار ساخته می‌شوند.</span></div>` : ""}
         ${top === "eoip" ? html`<div class="field"><label>شناسه‌ی تانل (Tunnel ID)</label><input class="input ltr" type="number" min="0" max="65535" data-bind="${path}.tunnel_id" value="${st.tunnel_id ?? ""}" placeholder="خودکار"><span class="help">همان tunnel-id میکروتیک؛ دو سر باید یکی باشند. ۰ تا ۶۵۵۳۵، و روی EoIPv6 بدون پورت ۰ تا ۴۰۹۵. خالی = از نام تانل ساخته می‌شود.</span></div>` : ""}
         <div class="field"><label>DSCP بسته‌های بیرونی</label><input class="input ltr" type="number" min="0" max="63" data-bind="${path}.dscp" value="${st.dscp || ""}" placeholder="ارث‌بری"><span class="help">کلاس کیفیت سرویس؛ خالی = همان کلاس بسته‌ی داخلی. فقط تانل‌های کرنلی.</span></div>
         ${PMTU_KINDS.includes(pk) ? html`<div class="field full"><span class="lbl">PMTUD (Path MTU Discovery)</span>
@@ -1881,7 +1881,6 @@
   function settingsBody(st) {
     const out = { profile: st.profile && st.profile !== "balanced" ? st.profile : "", encrypt: st.encrypt || "", ttl: +st.ttl || 0, dscp: +st.dscp || 0, no_df: st.pmtud === "off" || st.pmtud === "ignore", ignore_df: st.pmtud === "ignore", padding: +st.padding || 0, keepalive: +st.keepalive || 0, peer_key: (st.peer_key || "").trim(), lanes: +st.lanes > 1 ? +st.lanes : 0, mtu: 0, mtu_probe: false };
     if (st.mtuMode === "manual") out.mtu = +st.mtu || 0;
-    if (st.mtuMode === "probe") out.mtu_probe = true;
     // Connection tunnels: who listens, the TLS server name, sessions.
     Object.assign(out, { reverse: !!st.reverse, sni: (st.sni || "").trim(), conns: +st.conns || 0 });
     const id = st.tunnel_id ?? "";
@@ -3125,7 +3124,6 @@
     return html`<div class="panel"><header><h2>پیش‌فرض تانل‌های جدید</h2></header><div class="in stack">
       <p class="help" style="margin:0">این مقادیر در ساخت تانل (پنل، منو و دستور quick) از قبل انتخاب می‌شوند و هر بار قابل تغییرند.</p>
       <div class="field"><label for="d-enc">رمزنگاری</label><select id="d-enc" class="input" data-bind="defs.encrypt" style="max-width:320px"><option value="">بدون رمزنگاری</option>${S.ov.ciphers.map((c) => html`<option value="${c.name}" ${d.encrypt === c.name ? "selected" : ""}>IPsec ${c.title}</option>`)}<option value="auto" ${d.encrypt === "auto" ? "selected" : ""}>خودکار (هرچه رد شود)</option></select></div>
-      <label class="switch"><input type="checkbox" data-act="def-check" data-key="mtu_probe" ${d.mtu_probe ? "checked" : ""}>اندازه‌گیری خودکار MTU مسیر</label>
       <label class="switch"><input type="checkbox" data-act="def-check" data-key="obfs" ${d.obfs ? "checked" : ""}>اجرای تانل‌ها روی لایه‌ی NeoObfs</label>
       <div class="field"><label for="d-pad">Padding پیش‌فرض NeoObfs (بایت)</label><input id="d-pad" class="input ltr" type="number" min="0" max="255" data-bind="defs.padding" value="${d.padding || ""}" placeholder="0" style="max-width:160px"></div>
       ${modeField("defs", d.forward_mode, false, "forward_mode")}
@@ -3316,7 +3314,7 @@
   // Settings of the gaming mode: least delay, UDP forwarded, the path MTU
   // measured; the mode itself is the quickest that passed.
   function applyGaming(w) {
-    Object.assign(w, { profile: "lean", mtuMode: "probe", fmode: "nat", proto: "both" });
+    Object.assign(w, { profile: "lean", mtuMode: "auto", fmode: "nat", proto: "both" });
     if (w.protect === "obfs" || w.protect === "auto") w.protect = "none";
     const m = S.ov.modes.find((x) => x.name === w.mode), c = w.checks[checkKey(w, w.mode, false)];
     if (!m || !GAME_MODES.includes(w.mode) || (c && (c.state === "bad" || c.existing))) {
@@ -3472,9 +3470,16 @@
         ${w.protect === "ipsec" ? html`<select class="input" data-bind="wiz.encrypt" style="max-width:300px;margin-top:10px" aria-label="الگوریتم">${ov.ciphers.map((c) => html`<option value="${c.name}" ${w.encrypt === c.name ? "selected" : ""}>${c.title}${c.name === lightCipher(w.peer).name ? " · سبک‌ترین برای این سرورها" : ""}</option>`)}</select>
           <span class="help">${lightCipher(w.peer).why}</span>` : ""}</div>`
         : html`<div class="note">${mode.crypt ? `${pi.t || w.mode} خودش رمزنگاری می‌کند؛ لایه‌ی دیگری لازم نیست.` : "برای دستگاه دیگر، رمزنگاری را با WireGuard انجام دهید."}</div>`}
-      <div class="field"><span class="lbl lbl-i"><label for="w-port">پورت UDP</label> <span class="tag ${mode.udp || w.protect === "obfs" ? "" : "ok"}">${mode.udp || w.protect === "obfs" ? "اختیاری" : "لازم نیست"}</span></span>
+      ${wizNoPort(w) ? html`<div class="note">${pi.t || w.mode} با میکروتیک بدون پورت اجرا می‌شود (RouterOS آن را داخل UDP نمی‌برد). اگر مسیر این پروتکل را می‌بندد یا میکروتیک پشت NAT است، WireGuard را انتخاب کنید.</div>` : html`<div class="field"><span class="lbl lbl-i"><label for="w-port">پورت UDP</label> <span class="tag ${mode.udp || w.protect === "obfs" ? "" : "ok"}">${mode.udp || w.protect === "obfs" ? "اختیاری" : "لازم نیست"}</span></span>
         <div class="pf"><input id="w-port" class="input ltr" type="number" min="1" max="65535" data-bind="wiz.port" value="${w.port}" placeholder="${mode.udp || w.protect === "obfs" ? "خودکار" : "خالی = پروتکل خام"}" style="max-width:220px" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}><button type="button" class="btn sm" data-act="random-port" data-path="wiz.port" data-proto="udp" title="یک پورت آزاد تصادفی بین ۲۰۰۰۰ و ۶۰۰۰۰" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}>${I.dice(14)} تصادفی</button></div>
-        <span class="help">${v6 && fou && w.protect !== "obfs" ? "روی IPv6، GRE و IPIP بدون پورت اجرا می‌شوند." : mode.udp || w.protect === "obfs" ? "خالی بگذارید تا یک پورت آزاد خودکار انتخاب شود؛ فقط اگر پورت خاصی می‌خواهید آن را بدهید." : html`<b>${pi.t || w.mode} پورت نمی‌خواهد؛ خالی بگذارید</b>، که سریع‌ترین حالت هم هست. فقط اگر تانل وصل نشد (مسیر این پروتکل را می‌بندد)، یک پورت بدهید تا داخل UDP برود.`}</span></div>`;
+        <span class="help">${v6 && fou && w.protect !== "obfs" ? "روی IPv6، GRE و IPIP بدون پورت اجرا می‌شوند." : mode.udp || w.protect === "obfs" ? "خالی بگذارید تا یک پورت آزاد خودکار انتخاب شود؛ فقط اگر پورت خاصی می‌خواهید آن را بدهید." : html`<b>${pi.t || w.mode} پورت نمی‌خواهد؛ خالی بگذارید</b>، که سریع‌ترین حالت هم هست. فقط اگر تانل وصل نشد (مسیر این پروتکل را می‌بندد)، یک پورت بدهید تا داخل UDP برود.`}</span></div>`}`;
+  }
+
+  // Toward a router, raw-IP kinds (GRE, IPIP, 6to4...) run without a port:
+  // RouterOS has no FOU, so a port would leave the router's end unmatched.
+  function wizNoPort(w) {
+    const mode = S.ov.modes.find((m) => m.name === w.mode) || {};
+    return w.dest === "remote" && !mode.udp && !mode.tcp && w.mode !== "l2tpv3";
   }
 
   // A connection tunnel's step: which server listens, protection, ports.
@@ -3500,13 +3505,18 @@
 
   // The protection that applies to the chosen mode: a TCP tunnel can't run
   // over NeoObfs and encrypts its own stream instead of using IPsec; a
-  // connection tunnel's cipher doesn't step automatically either.
+  // connection tunnel's cipher doesn't step automatically either. A router
+  // (dest remote) takes none of them: the step doesn't offer them, so a
+  // default from the settings must not reach the request either.
   function wizProt(w, mode) {
+    if (w.dest === "remote") return "none";
     if (mode.stream && (w.protect === "obfs" || w.protect === "auto")) return "none";
     return mode.tcp && w.protect === "obfs" ? "none" : w.protect;
   }
   // The forward mode a wizard request uses: a connection tunnel relays.
-  const wizFmode = (w) => (isStreamMode(w.mode) ? "relay" : w.fmode);
+  // A router can't route a real client IP back or take relays: a default
+  // of the settings that it can't take falls back to nat.
+  const wizFmode = (w) => (isStreamMode(w.mode) ? "relay" : w.dest === "remote" && (w.fmode === "transparent" || w.fmode === "relay") ? "nat" : w.fmode);
 
   function wizFinish(w) {
     const ov = S.ov, pi = PROTO[w.mode] || {};
@@ -3584,7 +3594,7 @@
     const set = settingsBody(w);
     const prot = wizProt(w, S.ov.modes.find((m) => m.name === w.mode) || {});
     const req = Object.assign(set, {
-      mode: w.mode, name: w.name.trim(), port: +w.port || 0, forward: w.fwd.trim(), forward_to: +w.fwdTo || 0, proto: fwdProto(wizFmode(w), w.proto),
+      mode: w.mode, name: w.name.trim(), port: wizNoPort(w) ? 0 : +w.port || 0, forward: w.fwd.trim(), forward_to: +w.fwdTo || 0, proto: fwdProto(wizFmode(w), w.proto),
       forward_mode: wizFmode(w), proxy_version: fwdVersion(wizFmode(w), w), forward_public: w.dest !== "remote" && toPublicOf(wizFmode(w), w),
       queue_mbit: w.gaming ? gameQueue(w) : 0,
       obfs: prot === "obfs", wireguard: prot === "wg", encrypt: prot === "ipsec" ? w.encrypt : prot === "auto" ? "auto" : "",
@@ -3704,7 +3714,7 @@
       underlay: "ipv4", local6: ov.node.address6 || "", remote6: "", checks: {}, speeds: {}, checkingAll: false,
       protect: d.obfs ? "obfs" : d.encrypt === "auto" ? "auto" : d.encrypt ? "ipsec" : "none", encrypt: d.encrypt && d.encrypt !== "auto" ? d.encrypt : "aes-gcm-128",
       pool: d.pool || "default", pool4: "", pool6: "", poolName: "",
-      fmode: d.forward_mode || "nat", reverse: false, sni: "", conns: "", pver: 2, profile: "balanced", lanes: 1, mtuMode: d.mtu_probe ? "probe" : "auto", mtu: "", ttl: "", dscp: "", pmtud: "on", padding: d.padding || "", keepalive: "", peer_key: "", adv: false,
+      fmode: d.forward_mode || "nat", reverse: false, sni: "", conns: "", pver: 2, profile: "balanced", lanes: 1, mtuMode: "auto", mtu: "", ttl: "", dscp: "", pmtud: "on", padding: d.padding || "", keepalive: "", peer_key: "", adv: false,
     }, preset);
     if (preset.peer) { S.wiz.dest = "peer"; S.wiz.step = preset.mode ? 3 : 2; }
     const p = wizPeer(S.wiz); if (p && p.address6) S.wiz.remote6 = p.address6;

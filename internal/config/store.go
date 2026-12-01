@@ -7,10 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"neotunnel/internal/instance"
 )
 
-// Dir is where NeoTunnel keeps its state. Overridable for tests and dev runs.
-var Dir = envOr("NEOTUNNEL_DIR", "/etc/neotunnel")
+// Dir is where NeoTunnel keeps its state: the instance's directory
+// (/etc/neotunnel for the default one). Overridable for tests and dev runs.
+var Dir = envOr("NEOTUNNEL_DIR", instance.Current().Dir)
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -22,8 +25,14 @@ func envOr(k, def string) string {
 func statePath() string { return filepath.Join(Dir, "state.json") }
 
 // Load reads the state, returning an empty state if none exists yet.
-func Load() (*State, error) {
-	b, err := os.ReadFile(statePath())
+func Load() (*State, error) { return load(statePath()) }
+
+// LoadDir reads the state another instance keeps in dir, read-only (the
+// guard lets that instance's peers in too).
+func LoadDir(dir string) (*State, error) { return load(filepath.Join(dir, "state.json")) }
+
+func load(path string) (*State, error) {
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &State{Schema: SchemaVersion}, nil
 	}
@@ -32,7 +41,7 @@ func Load() (*State, error) {
 	}
 	var s State
 	if err := json.Unmarshal(b, &s); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", statePath(), err)
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if s.Schema > SchemaVersion {
 		return nil, fmt.Errorf("state schema %d is newer than this binary (%d); upgrade neotunnel", s.Schema, SchemaVersion)

@@ -13,7 +13,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/events"
 	"neotunnel/internal/forward"
-	"neotunnel/internal/pmtu"
+	"neotunnel/internal/instance"
 )
 
 // Mode is a ready-made tunnel stack. The last kind carries the traffic.
@@ -316,8 +316,6 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 			return "", nil, fmt.Errorf("%s needs NeoTunnel on the far end; choose a managed server", what)
 		case req.Encrypt != "":
 			return "", nil, fmt.Errorf("IPsec keys come from NeoTunnel on both ends; for a router use WireGuard instead")
-		case mode.Name == "wireguard" && req.PeerKey == "":
-			return "", nil, fmt.Errorf("give the far end's WireGuard public key (peer key)")
 		case req.ForwardMode == config.ForwardTransparent:
 			return "", nil, fmt.Errorf("transparent forwarding needs NeoTunnel on the far end to route replies back")
 		case req.ForwardMode == config.ForwardRelay:
@@ -518,10 +516,10 @@ func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
 		if err := portAvailable(st, port, bottom.Name); err != nil {
 			return Change{}, err
 		}
-	}
-	remote, _ := netip.ParseAddr(bottom.Sides[1].Endpoint)
-	if !set.MTUProbe && bottom.MTUProbe && remote.IsValid() {
-		pmtu.Forget(remote)
+		me, _ := bottom.SideOf(st.Self)
+		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[bk.TCP], port, bottom.Sides[1-me].Node); err != nil {
+			return Change{}, err
+		}
 	}
 	_, ch, err := Commit(st.PeersOf(*t), func(s *config.State) error {
 		var b *config.Tunnel
@@ -614,7 +612,7 @@ type TunnelOpts struct {
 }
 
 // reservedPorts can't be used as tunnel ports.
-var reservedPorts = map[uint16]string{7710: "neotunnel agent", 7711: "neotunnel tests", 22: "SSH"}
+var reservedPorts = map[uint16]string{uint16(instance.Current().LegacyAgentPort): "neotunnel agent", uint16(instance.Current().ProbePort): "neotunnel tests", 22: "SSH"}
 
 func portAvailable(st *config.State, port uint16, self string) error {
 	if what, bad := reservedPorts[port]; bad {
@@ -630,6 +628,14 @@ func portAvailable(st *config.State, port uint16, self string) error {
 	}
 	if other := portUser(st, port); other != "" && other != self {
 		return fmt.Errorf("port %d is already used by tunnel %s", port, other)
+	}
+	for _, o := range siblingStates() {
+		if o.st.Panel != nil && int(port) == o.st.Panel.Port {
+			return fmt.Errorf("port %d is the panel of %s", port, o.what)
+		}
+		if other := portUser(o.st, port); other != "" {
+			return fmt.Errorf("port %d is used by tunnel %s of %s", port, other, o.what)
+		}
 	}
 	return nil
 }
@@ -680,6 +686,9 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 		if err := portAvailable(st, o.Port, ""); err != nil {
 			return t, err
 		}
+		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[ki.TCP], o.Port, o.Peer); err != nil {
+			return t, err
+		}
 	} else if (ki.UDP || ki.TCP) && kind != config.KindVXLAN && kind != config.KindGENEVE && o.Over == "" {
 		t.Port = FreePort(st, kind, o.Peer)
 	}
@@ -702,9 +711,6 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 		}
 		if t.Encrypt != "" || t.AutoEncrypt {
 			return t, fmt.Errorf("IPsec needs NeoTunnel on the far end")
-		}
-		if kind == config.KindWireGuard && t.PeerKey == "" {
-			return t, fmt.Errorf("give the far end's WireGuard public key (--peer-key)")
 		}
 		t.Sides = [2]config.Side{self, {Endpoint: o.Remote}}
 	default:
@@ -813,7 +819,8 @@ func portUser(st *config.State, port uint16) string {
 }
 
 // FreePort picks an unused UDP (or TCP) port for a kind that always needs
-// one, also free on peer ("" = none) as far as it reports.
+// one, also free on peer ("" = none) as far as it reports, and clear of
+// what other programs and forwards use at either end.
 func FreePort(st *config.State, kind config.Kind, peer string) uint16 {
 	ki, _ := config.LookupKind(kind)
 	to := config.Tunnel{Sides: [2]config.Side{{Node: peer}}}
@@ -823,15 +830,23 @@ func FreePort(st *config.State, kind config.Kind, peer string) uint16 {
 			return ps[0]
 		}
 	}
-	start := uint16(51820)
+	in := instance.Current()
+	start := uint16(in.WGPort)
 	switch kind {
 	case config.KindObfs:
-		start = 30443
+		start = uint16(in.ObfsPort)
 	case config.KindTCP:
-		start = 31443
+		start = uint16(in.TCPPort)
 	}
+	proto := "udp"
+	if ki.TCP {
+		proto = "tcp"
+	}
+	// Ports X-UI or another program listens on, and forwarded ones, at
+	// either end (see takenPorts).
+	taken := takenPorts(st, peer)
 	for p := start; p < 65000; p++ {
-		if portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) {
+		if portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) && !taken[config.PortKey(proto, p)] {
 			return p
 		}
 	}
@@ -1081,7 +1096,8 @@ func checkLanes(t config.Tunnel) error {
 	return nil
 }
 
-// RandomPort picks a random port between 20000 and 60000 for a tunnel
+// RandomPort picks a random port in the instance's range (20000-60000 for
+// the default instance) for a tunnel
 // that no tunnel, forward, the panel or a reserved service uses here, and
 // that nothing else on this server is bound to (tcp or udp). The far
 // server's side is checked by the wizard's live test.
@@ -1089,8 +1105,9 @@ func RandomPort(st *config.State, proto string) (uint16, error) {
 	if proto != "tcp" {
 		proto = "udp"
 	}
+	in := instance.Current()
 	for range 300 {
-		p := uint16(20000 + rand.IntN(40001))
+		p := uint16(in.PortMin + rand.IntN(in.PortMax-in.PortMin+1))
 		if portAvailable(st, p, "") != nil || portsFree(st, strconv.Itoa(int(p)), proto, "") != nil {
 			continue
 		}
@@ -1099,7 +1116,7 @@ func RandomPort(st *config.State, proto string) (uint16, error) {
 		}
 		return p, nil
 	}
-	return 0, fmt.Errorf("no free %s port found between 20000 and 60000", proto)
+	return 0, fmt.Errorf("no free %s port found between %d and %d", proto, in.PortMin, in.PortMax)
 }
 
 // bindable reports whether nothing on this server holds proto/port.
@@ -1123,7 +1140,8 @@ func bindable(proto string, port uint16) bool {
 
 // FixClashes moves this server's tunnels to peer off the inner subnets,
 // ports and VXLAN/GENEVE ids the peer reports taken there by another main
-// server's tunnels (a peer can have several main servers). Both ends of
+// server's tunnels (a peer can have several main servers), and off ports
+// other programs or forwards use at either end (see takenPorts). Both ends of
 // these tunnels are ours, so they move together; the change is pushed.
 // It returns the tunnels it moved.
 func FixClashes(peer string) ([]string, Change, error) {
@@ -1133,11 +1151,12 @@ func FixClashes(peer string) ([]string, Change, error) {
 	}
 	clashing := func(s *config.State) []int {
 		var out []int
+		taken := takenPorts(s, peer)
 		for i, t := range s.Tunnels {
 			if _, ok := t.SideOf(peer); !ok {
 				continue
 			}
-			if nets, port, vni := s.PeerClash(t); nets || port || vni {
+			if nets, port, vni := s.PeerClash(t); nets || port || vni || portMoves(s, t, peer, taken) {
 				out = append(out, i)
 			}
 		}
@@ -1152,6 +1171,7 @@ func FixClashes(peer string) ([]string, Change, error) {
 		for _, i := range clashing(s) {
 			t := &s.Tunnels[i]
 			nets, port, vni := s.PeerClash(*t)
+			port = port || portMoves(s, *t, peer, takenPorts(s, peer))
 			if nets {
 				t.Net4, t.Net6 = "", ""
 				if err := s.Allocate(t); err != nil {

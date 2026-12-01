@@ -21,12 +21,14 @@ import (
 	"neotunnel/internal/daemon"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/service"
 	"neotunnel/internal/setuplink"
 	"neotunnel/internal/sysctl"
 	"neotunnel/internal/traffic"
 	"neotunnel/internal/version"
+	"neotunnel/internal/web"
 )
 
 func daemonCmd() *cobra.Command {
@@ -89,7 +91,7 @@ func uninstallCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&keep, "keep-config", false, "keep /etc/neotunnel (keys, tunnels, panel) for a later reinstall")
+	cmd.Flags().BoolVar(&keep, "keep-config", false, "keep "+config.Dir+" (keys, tunnels, panel) for a later reinstall")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
 	// Older scripts call "uninstall --purge"; removing everything is now the default.
 	cmd.Flags().Bool("purge", false, "")
@@ -138,6 +140,11 @@ func setupCmd() *cobra.Command {
 			if exe, err = filepath.EvalSymlinks(exe); err != nil {
 				return err
 			}
+			if in := instance.Current(); in.Named() {
+				if _, given := instance.FlagValue(args); !given {
+					args = append([]string{"--" + instance.Flag, in.Name}, args...)
+				}
+			}
 			c := exec.Command("bash", append([]string{"-s", "--", "--binary", exe}, args...)...)
 			c.Stdin, c.Stdout, c.Stderr = strings.NewReader(neotunnel.InstallScript), os.Stdout, os.Stderr
 			if err := c.Run(); err != nil {
@@ -159,6 +166,7 @@ func selfUpdate(ver string) error {
 		args += " --version " + ver
 	}
 	info("current version %s; downloading the installer…", version.Version)
+	args += web.InstanceArgs()
 	c := exec.Command("bash", "-c", "set -o pipefail; curl -fsSL "+version.InstallURL+" | bash -s -- "+args)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	if err := c.Run(); err != nil {
@@ -185,14 +193,23 @@ func uninstall(keep bool) {
 	success("service stopped; tunnels, IPsec and forwarding rules removed")
 	if !keep {
 		os.RemoveAll(config.Dir)
-		os.Remove("/etc/sysctl.d/90-neotunnel.conf")
-		os.Remove("/etc/modules-load.d/neotunnel.conf")
+		if in := instance.Current(); in.Named() {
+			os.RemoveAll(in.RunDir)
+		}
+		os.Remove(instance.Current().Sysctl)
+		os.Remove(instance.Current().Modules)
 		success("configuration, keys and kernel tuning deleted")
 	} else {
 		info("configuration kept in %s", config.Dir)
 	}
 	if exe, err := os.Executable(); err == nil {
-		if exe, err = filepath.EvalSymlinks(exe); err == nil && os.Remove(exe) == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+		// A named instance removes its own program only: the default
+		// instance's /usr/local/bin/neotunnel may be what runs it.
+		if in := instance.Current(); err == nil && in.Named() {
+			exe = in.Binary
+		}
+		if err == nil && os.Remove(exe) == nil {
 			success("program removed (%s)", exe)
 		}
 	}
@@ -538,7 +555,7 @@ func runBench(peer string, o bench.Options, only map[string]bool) error {
 		if res.Err == "" && res.Mode != "" {
 			fmt.Println()
 			success("fastest tunnel: %s", bold(res.Title))
-			cmd := fmt.Sprintf("neotunnel quick %s --mode %s", p.Name, res.Mode)
+			cmd := fmt.Sprintf("%s quick %s --mode %s", instance.Current().Command, p.Name, res.Mode)
 			if res.Port != 0 {
 				cmd += fmt.Sprintf(" --port %d", res.Port)
 			}
@@ -560,7 +577,7 @@ func boostCmd() *cobra.Command {
 			if err := sysctl.ApplyBoost(); err != nil {
 				return err
 			}
-			success("tuning applied and saved to /etc/sysctl.d/90-neotunnel.conf")
+			success("tuning applied and saved to %s", sysctl.File)
 			return nil
 		},
 	}

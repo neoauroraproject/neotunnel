@@ -11,11 +11,16 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/fleet"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/version"
 )
 
 func Execute() {
+	if err := instance.Err(); err != nil {
+		bad("%v", err)
+		os.Exit(2)
+	}
 	if err := cobraRoot().Execute(); err != nil {
 		bad("%v", err)
 		os.Exit(1)
@@ -32,6 +37,11 @@ func cobraRoot() *cobra.Command {
 			return menu()
 		},
 	}
+	// The instance was picked before anything ran (package instance reads
+	// the command line itself); the flag is here for --help and parsing.
+	root.PersistentFlags().String(instance.Flag, instance.Current().Name,
+		"run as this NeoTunnel instance (also "+instance.Env+"); empty = the default instance")
+	root.AddCommand(instanceCmd())
 	root.AddCommand(
 		versionCmd(), daemonCmd(), setupCmd(), installCmd(), updateCmd(), uninstallCmd(), nodeCmd(), panelCmd(),
 		peerCmd(), masterCmd(), exitCmd(), tunnelCmd(), forwardCmd(), poolCmd(), quickCmd(),
@@ -114,7 +124,7 @@ func showSetup(peer string) error {
 
 func requireRoot() error {
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("run as root (sudo neotunnel ...)")
+		return fmt.Errorf("run as root (sudo %s ...)", instance.Current().Command)
 	}
 	return nil
 }

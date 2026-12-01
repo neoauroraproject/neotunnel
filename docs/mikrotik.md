@@ -23,7 +23,7 @@ neotunnel tunnel mikrotik <name>
 | EoIP / EoIPv6 | `/interface eoip` / `eoipv6` | با همان `tunnel-id` |
 | VXLAN | `/interface vxlan` + `vteps` | پورت همیشه نوشته می‌شود؛ پیش‌فرض میکروتیک 8472 است و NeoTunnel 4789 |
 | L2TPv3 | `/interface l2tp-ether` با `unmanaged-mode=yes` | استاتیک، یک شناسه برای tunnel و session در هر دو سر |
-| WireGuard | `/interface wireguard` + `peers` | کلید عمومی این سرور، endpoint، allowed-address و keepalive |
+| WireGuard | `/interface wireguard` + `peers` | کلید خصوصی روتر (از رمز تانل)، کلید عمومی این سرور، endpoint، allowed-address و keepalive |
 
 بعد از اینترفیس‌ها، آدرس داخلی سمت روتر (`/ip address` و برای IPv6 `/ipv6 address ... advertise=no`) روی همان اینترفیس گذاشته می‌شود. اگر DSCP ثابت تنظیم شده باشد، `dscp=` هم اضافه می‌شود.
 
@@ -37,7 +37,9 @@ neotunnel tunnel mikrotik <name>
 # NeoTunnel mk (6to4): RouterOS v7 commands for the router at 198.51.100.7
 # NeoTunnel server: 203.0.113.1
 /interface 6to4 add name=nt-mk-6 remote-address=203.0.113.1 mtu=1480 comment="NeoTunnel mk-6"
+/interface 6to4 set [find name=nt-mk-6] !keepalive
 /interface ipipv6 add name=nt-mk remote-address=fd00:1:2:3::1 local-address=fd00:1:2:3::2 mtu=1440 comment="NeoTunnel mk"
+/interface ipipv6 set [find name=nt-mk] !keepalive
 /ipv6 address add address=fd00:1:2:3::2/64 interface=nt-mk-6 advertise=no comment="NeoTunnel mk-6"
 /ip address add address=10.77.0.6/30 interface=nt-mk comment="NeoTunnel mk"
 ```
@@ -89,17 +91,17 @@ L2TPv3 (روی IP، پروتکل 115):
 WireGuard:
 
 ```
-/interface wireguard add name=nt-wg listen-port=51821 mtu=1440 comment="NeoTunnel wg"
+/interface wireguard add name=nt-wg listen-port=51821 mtu=1440 private-key="<کلید خصوصی روتر>" comment="NeoTunnel wg"
 /interface wireguard peers add interface=nt-wg public-key="<کلید عمومی این سرور>" endpoint-address=203.0.113.1 endpoint-port=51821 allowed-address=10.77.0.5/32,fd00:1:2:4::1/128 persistent-keepalive=25s comment="NeoTunnel wg"
-# give NeoTunnel the router's public key (peer key):
-:put [/interface wireguard get nt-wg public-key]
 /ip address add address=10.77.0.6/30 interface=nt-wg comment="NeoTunnel wg"
 /ipv6 address add address=fd00:1:2:4::2/64 interface=nt-wg advertise=no comment="NeoTunnel wg"
 ```
 
 ## نکته‌ها
 
-- **کلید WireGuard روتر:** روتر هنگام ساخت اینترفیس، کلید خصوصی خودش را می‌سازد. خط `:put` کلید عمومی آن را نشان می‌دهد؛ اگر با «کلید عمومی طرف مقابل» که در NeoTunnel داده‌اید فرق دارد، کلید تازه را در تنظیمات تانل بگذارید.
+- **کلید WireGuard روتر:** کلید خصوصی روتر مثل سرور NeoTunnel از رمز تانل ساخته می‌شود و در دستورها هست، پس کلیدی لازم نیست برگردانده شود (این دستورها را جایی منتشر نکنید). اگر می‌خواهید روتر کلید خودش را نگه دارد، کلید عمومی آن را در «کلید عمومی طرف مقابل» بدهید؛ آن‌وقت دستورها بدون `private-key` و با خط `:put` آن کلید ساخته می‌شوند.
+- **Keepalive روی GRE، IPIP و 6to4:** میکروتیک به‌طور پیش‌فرض keepalive می‌فرستد و تا جوابش برنگردد، اینترفیس را بالا نمی‌آورد (بدون پرچم R). لینوکس این بسته‌ها را دور می‌ریخت؛ حالا NeoTunnel روی تانل‌های به روتر `accept_local` را روشن می‌کند تا برگردند، و دستورها هم keepalive را با `!keepalive` خاموش می‌کنند. اگر سمت روتر را دستی ساخته‌اید و تانل بالا نمی‌آید، `/interface gre set [find name=...] !keepalive` را بزنید.
+- **روتر پشت NAT یا IP متغیر:** GRE، IPIP، 6to4 و EoIP از NAT رد نمی‌شوند و سرور فقط بسته‌های همان IP که داده‌اید را می‌پذیرد. اگر میکروتیک پشت NAT است یا IP عمومی‌اش عوض می‌شود، WireGuard را انتخاب کنید.
 - **فوروارد پورت:** بسته‌های فورواردشده با آدرس داخلی سرور (مثلاً `10.77.0.5`) به روتر می‌رسند که روی خود تانل است، پس **مسیر (route) اضافه لازم نیست**. اگر سرویس پشت روتر است، یک قانون `dst-nat` مثل نمونه‌ی بالا بسازید. حالت‌های transparent و relay به NeoTunnel در هر دو سر نیاز دارند و برای میکروتیک در دسترس نیستند.
 - **L2TPv3 روی UDP:** میکروتیک L2TPv3 روی UDP را روی پورت 1701 می‌فرستد؛ پورت تانل را در NeoTunnel همان 1701 بگذارید (در غیر این صورت دستورها هشدار می‌دهند).
 - **روتر پشت NAT:** برای L2TPv3، `local-address` را آدرس اینترفیس WAN روتر بگذارید.

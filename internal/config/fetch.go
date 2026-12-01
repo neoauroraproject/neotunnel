@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"neotunnel/internal/instance"
 )
 
 // Fetch sends this server's own downloads from listed sites (GitHub, the
@@ -33,7 +35,7 @@ type Fetch struct {
 
 // FetchPort is the local port the daemon takes redirected connections on;
 // the far node knows a tunnel's downloads by a socks forward on it.
-const FetchPort = 7713
+var FetchPort = instance.Current().FetchPort
 
 // FetchGroup is a preset list of sites.
 type FetchGroup struct {

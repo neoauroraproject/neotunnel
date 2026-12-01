@@ -8,6 +8,7 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/firewall"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/service"
 	"neotunnel/internal/web"
 )
@@ -49,10 +50,10 @@ func panelCmd() *cobra.Command {
 				return err
 			}
 			if st.Panel == nil {
-				return fmt.Errorf("panel is not set up: sudo neotunnel panel setup")
+				return fmt.Errorf("panel is not set up: sudo %s panel setup", instance.Current().Command)
 			}
 			printCredentials(web.Credentials{URL: web.PanelURL(st), User: st.Panel.User})
-			fmt.Println(dim("  Forgot the password? sudo neotunnel panel password"))
+			fmt.Println(dim("  Forgot the password? sudo " + instance.Current().Command + " panel password"))
 			return nil
 		},
 	}
@@ -95,7 +96,7 @@ func panelCmd() *cobra.Command {
 				return err
 			}
 			if st.Panel == nil {
-				return fmt.Errorf("panel is not set up: sudo neotunnel panel setup --port %d", p)
+				return fmt.Errorf("panel is not set up: sudo %s panel setup --port %d", instance.Current().Command, p)
 			}
 			if !web.PortFree(p) {
 				return fmt.Errorf("port %d is in use or reserved", p)

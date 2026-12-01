@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/relay"
 )
 
@@ -232,15 +233,15 @@ func account(f config.Forward) (Account, bool) {
 // the rest, and a failure must not take the forwards down.
 func FetchScript(fr *FetchRedirect) string {
 	var b strings.Builder
-	b.WriteString("table inet neotunnel_fetch\ndelete table inet neotunnel_fetch\n")
+	fmt.Fprintf(&b, "table inet %s\ndelete table inet %s\n", fetchTable, fetchTable)
 	if fr == nil {
 		return b.String()
 	}
-	b.WriteString("table inet neotunnel_fetch {\n  chain output {\n    type nat hook output priority -110; policy accept;\n")
+	b.WriteString("table inet " + fetchTable + " {\n  chain output {\n    type nat hook output priority -110; policy accept;\n")
 	// The daemon's own direct connections, the loopback, the tunnels and
 	// this server's or private networks' addresses are never downloads.
 	fmt.Fprintf(&b, "    meta mark 0x%08x return\n", relay.FetchMark)
-	b.WriteString("    oifname { \"lo\", \"nt-*\" } return\n")
+	b.WriteString("    oifname { \"lo\", \"" + ifGlob + "\" } return\n")
 	b.WriteString("    fib daddr type local return\n")
 	b.WriteString("    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } return\n")
 	b.WriteString("    ip6 daddr { ::1, fc00::/7, fe80::/10, ff00::/8 } return\n")
@@ -310,11 +311,11 @@ func Expand(ports string) []int {
 func Script(rs Ruleset) string {
 	var b strings.Builder
 	// Creating then deleting makes the delete safe when the table doesn't exist.
-	b.WriteString("table inet neotunnel\ndelete table inet neotunnel\n")
+	fmt.Fprintf(&b, "table inet %s\ndelete table inet %s\n", Table, Table)
 	if len(rs.Rules) == 0 && len(rs.Ifaces) == 0 && len(rs.Returns) == 0 && len(rs.Inner) == 0 {
 		return b.String()
 	}
-	b.WriteString("table inet neotunnel {\n")
+	b.WriteString("table inet " + Table + " {\n")
 	b.WriteString("  chain prerouting {\n    type nat hook prerouting priority dstnat; policy accept;\n")
 	transparent := map[string]bool{}
 	for _, r := range rs.Rules {
@@ -327,11 +328,12 @@ func Script(rs Ruleset) string {
 			mark = fmt.Sprintf("ct mark set 0x%08x ", r.Mark)
 		}
 		for _, p := range r.Proto {
-			fmt.Fprintf(&b, "    meta nfproto %s iifname != \"nt-*\" fib daddr type local %s dport { %s } %sdnat %s to %s\n",
+			fmt.Fprintf(&b, "    meta nfproto %s iifname != \""+ifGlob+"\" fib daddr type local %s dport { %s } %sdnat %s to %s\n",
 				fam, p, r.Ports, mark, nat, target)
 		}
 	}
 	b.WriteString("  }\n")
+	b.WriteString(udpFragScript(rs.Rules))
 	if len(rs.Rules) > 0 {
 		// Connections this server makes itself never pass prerouting: an
 		// Xray outbound here to 127.0.0.1:port, or to one of this server's
@@ -362,7 +364,7 @@ func Script(rs Ruleset) string {
 		// back. Before NAT those replies are addressed to the tunnel's own
 		// address; anything sent to 127.0.0.0/8 through a tunnel is forged.
 		b.WriteString("  chain localnet {\n    type filter hook prerouting priority raw; policy accept;\n")
-		b.WriteString("    iifname \"nt-*\" ip daddr 127.0.0.0/8 drop\n")
+		b.WriteString("    iifname \"" + ifGlob + "\" ip daddr 127.0.0.0/8 drop\n")
 		b.WriteString("  }\n")
 	}
 	b.WriteString("  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n")
@@ -384,8 +386,8 @@ func Script(rs Ruleset) string {
 	// on oversized segments.
 	b.WriteString("  chain forward {\n    type filter hook forward priority mangle; policy accept;\n")
 	// Flag syntax kept compatible with nftables 0.9 (Ubuntu 20.04).
-	b.WriteString("    oifname \"nt-*\" tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu\n")
-	b.WriteString("    iifname \"nt-*\" tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu\n")
+	b.WriteString("    oifname \"" + ifGlob + "\" tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu\n")
+	b.WriteString("    iifname \"" + ifGlob + "\" tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu\n")
 	b.WriteString("  }\n")
 	// Per-forward byte counters, in the client's own bytes (before the
 	// tunnel wraps them): upload is counted on the way in, download on the
@@ -414,11 +416,11 @@ func Script(rs Ruleset) string {
 		}
 		dport := func(p string) (string, string) { return "", p + " dport" }
 		b.WriteString("  chain account_in {\n    type filter hook prerouting priority -150; policy accept;\n")
-		b.WriteString("    iifname \"nt-*\" return\n    ct direction != original return\n")
+		b.WriteString("    iifname \"" + ifGlob + "\" return\n    ct direction != original return\n")
 		count(dport, "u")
 		b.WriteString("  }\n")
 		b.WriteString("  chain account_out {\n    type filter hook postrouting priority 110; policy accept;\n")
-		b.WriteString("    oifname \"nt-*\" return\n    ct direction != reply return\n")
+		b.WriteString("    oifname \"" + ifGlob + "\" return\n    ct direction != reply return\n")
 		count(func(p string) (string, string) { return "meta l4proto " + p + " ", "ct original proto-dst" }, "d")
 		b.WriteString("  }\n")
 		// The same for this server's own connections: counted on output
@@ -428,7 +430,7 @@ func Script(rs Ruleset) string {
 		count(dport, "u")
 		b.WriteString("  }\n")
 		b.WriteString("  chain account_local_in {\n    type filter hook input priority 110; policy accept;\n")
-		b.WriteString("    iifname != \"nt-*\" return\n")
+		b.WriteString("    iifname != \"" + ifGlob + "\" return\n")
 		for _, r := range rs.Rules {
 			for _, p := range r.Proto {
 				fmt.Fprintf(&b, "    iifname %s ct status dnat %s sport { %s } counter name %sd\n", ifMatch(r.Iface, r.Lanes), p, r.Ports, counterName(r.Key))
@@ -455,7 +457,7 @@ func Script(rs Ruleset) string {
 		// into the datacenter's network.
 		for _, ch := range [][2]string{{"leak_forward", "forward"}, {"leak_output", "output"}} {
 			fmt.Fprintf(&b, "  chain %s {\n    type filter hook %s priority filter; policy accept;\n", ch[0], ch[1])
-			b.WriteString("    oifname \"nt-*\" return\n    oifname \"ntx-*\" return\n    oifname \"lo\" return\n")
+			b.WriteString("    oifname \"" + ifGlob + "\" return\n    oifname \"" + benchGlob + "\" return\n    oifname \"lo\" return\n")
 			for _, fam := range []string{"ip", "ip6"} {
 				var ns []string
 				for _, p := range rs.Inner {
@@ -496,11 +498,11 @@ func Script(rs Ruleset) string {
 // can't take the forwards down.
 func ProtectScript(ps []Protect) string {
 	var b strings.Builder
-	b.WriteString("table inet neotunnel_ipsec\ndelete table inet neotunnel_ipsec\n")
+	fmt.Fprintf(&b, "table inet %s\ndelete table inet %s\n", ipsecTable, ipsecTable)
 	if len(ps) == 0 {
 		return b.String()
 	}
-	b.WriteString("table inet neotunnel_ipsec {\n  chain input {\n    type filter hook input priority filter - 5; policy accept;\n")
+	b.WriteString("table inet " + ipsecTable + " {\n  chain input {\n    type filter hook input priority filter - 5; policy accept;\n")
 	for _, p := range ps {
 		fam := "ip"
 		if p.Remote.Is6() {
@@ -524,11 +526,11 @@ func ProtectScript(ps []Protect) string {
 // on every packet of every tunnel, in both directions.
 func CarrierScript(cs []Protect) string {
 	var b strings.Builder
-	b.WriteString("table inet neotunnel_raw\ndelete table inet neotunnel_raw\n")
+	fmt.Fprintf(&b, "table inet %s\ndelete table inet %s\n", rawTable, rawTable)
 	if len(cs) == 0 {
 		return b.String()
 	}
-	b.WriteString("table inet neotunnel_raw {\n")
+	b.WriteString("table inet " + rawTable + " {\n")
 	for _, ch := range [][3]string{{"from_far", "prerouting", "saddr"}, {"to_far", "output", "daddr"}} {
 		fmt.Fprintf(&b, "  chain %s {\n    type filter hook %s priority raw; policy accept;\n", ch[0], ch[1])
 		for _, c := range cs {
@@ -550,7 +552,7 @@ func CarrierScript(cs []Protect) string {
 
 // SeenTable keeps, for a day, which client addresses opened connections to
 // which forwarded ports (see SeenScript).
-const SeenTable = "neotunnel_seen"
+var SeenTable = instance.Current().Table("seen")
 
 // SeenScript records each new client connection to a forwarded port in a
 // set of address, protocol and port that forgets an entry a day after its
@@ -576,7 +578,7 @@ func SeenScript(as []Account) string {
 			continue
 		}
 		if !any {
-			fmt.Fprintf(&b, "add rule %s in iifname \"nt-*\" return\nadd rule %s in ct state != new return\n", t, t)
+			fmt.Fprintf(&b, "add rule %s in iifname \""+ifGlob+"\" return\nadd rule %s in ct state != new return\n", t, t)
 			any = true
 		}
 		fmt.Fprintf(&b, "add rule %s in meta nfproto ipv4 %s dport { %s } update @c4 { ip saddr . meta l4proto . %s dport }\n", t, p, set, p)
@@ -638,7 +640,7 @@ func counterNames(as []Account) []string {
 }
 
 // PlansTable holds the sold ports' limits (see PlansScript).
-const PlansTable = "neotunnel_plans"
+var PlansTable = instance.Current().Table("plans")
 
 // PlansScript renders the sold ports' limits. Each port's packets reach its
 // own chains through one map lookup per direction and protocol, before the
@@ -755,13 +757,13 @@ func PlansScript(ps []Plan, chains, sets []string) string {
 	vmap := func(m map[string]string, proto string) string {
 		return portMap(accountsOf(ps, m), proto, func(a Account) string { return "jump " + m[a.Key] })
 	}
-	fmt.Fprintf(&b, "add rule %s plan_in iifname \"nt-*\" return\nadd rule %s plan_in ct direction != original return\n", t, t)
+	fmt.Fprintf(&b, "add rule %s plan_in iifname \""+ifGlob+"\" return\nadd rule %s plan_in ct direction != original return\n", t, t)
 	for _, p := range []string{"tcp", "udp"} {
 		if m := vmap(in, p); m != "" {
 			fmt.Fprintf(&b, "add rule %s plan_in %s dport vmap { %s }\n", t, p, m)
 		}
 	}
-	fmt.Fprintf(&b, "add rule %s plan_out oifname \"nt-*\" return\nadd rule %s plan_out ct direction != reply return\n", t, t)
+	fmt.Fprintf(&b, "add rule %s plan_out oifname \""+ifGlob+"\" return\nadd rule %s plan_out ct direction != reply return\n", t, t)
 	for _, p := range []string{"tcp", "udp"} {
 		if m := vmap(out, p); m != "" {
 			fmt.Fprintf(&b, "add rule %s plan_out meta l4proto %s ct original proto-dst vmap { %s }\n", t, p, m)

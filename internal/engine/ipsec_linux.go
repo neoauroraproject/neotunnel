@@ -8,10 +8,13 @@ import (
 	"net/netip"
 
 	"github.com/vishvananda/netlink"
+
+	"neotunnel/internal/instance"
 )
 
 // policyPriority marks NeoTunnel's IPsec policies.
-const policyPriority = 0x4e54
+// (0x4e54 for the default instance; a named one has its own.)
+var policyPriority = instance.Current().IPsecPolicyPri
 
 // rekeyAt: an outbound SA is replaced before its 32-bit sequence number
 // runs out (the replacement gets a fresh random IV salt in the kernel).

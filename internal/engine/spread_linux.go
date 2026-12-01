@@ -45,10 +45,11 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"neotunnel/internal/instance"
 	"neotunnel/internal/sysctl"
 )
 
-const rpsStateFile = "/run/neotunnel/rps.json"
+var rpsStateFile = filepath.Join(instance.Current().RunDir, "rps.json")
 
 // softirq budget for the max profile: packets per round, and its time.
 var spreadSysctls = [][2]string{

@@ -9,6 +9,7 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/forward"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/sysctl"
 )
 
@@ -27,14 +28,19 @@ import (
 // mark onto the outer packet it wraps it in, and without the rule that
 // packet, bound for the far server, would be routed back into the tunnel.
 
-const (
-	returnRulePriority = 7700
-	mainRulePriority   = 7699
-	outerRulePriority  = 7698
-	mainTable          = 254
+// (7698-7700 for the default instance; a named one has its own.)
+var (
+	returnRulePriority = instance.Current().PrioReturn
+	mainRulePriority   = instance.Current().PrioMain
+	outerRulePriority  = instance.Current().PrioOuter
 )
 
-func ours(mark uint32) bool { return mark&0xffff0000 == 0x4e540000 }
+const mainTable = 254
+
+// returnClass is the top 16 bits of the instance's return marks.
+var returnClass = instance.Current().MarkClass << 16
+
+func ours(mark uint32) bool { return mark&0xffff0000 == returnClass }
 
 func syncReturns(rs []forward.Return, specs []LinkSpec) []error {
 	var errs []error

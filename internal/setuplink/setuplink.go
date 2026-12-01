@@ -17,6 +17,7 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 )
 
 // Prefix marks a setup key and its format version.
@@ -29,8 +30,11 @@ type Payload struct {
 	Peer        string           `json:"peer"` // name the master assigned
 	EnrollToken string           `json:"enroll,omitempty"`
 	Revision    uint64           `json:"rev"`
-	Tunnels     []config.Tunnel  `json:"tunnels,omitempty"`
-	Forwards    []config.Forward `json:"forwards,omitempty"`
+	// Instance is the master's NeoTunnel instance ("" = the default); a
+	// peer only applies a key of its own instance.
+	Instance string           `json:"instance,omitempty"`
+	Tunnels  []config.Tunnel  `json:"tunnels,omitempty"`
+	Forwards []config.Forward `json:"forwards,omitempty"`
 }
 
 // Encode signs p with the master identity.
@@ -99,6 +103,10 @@ func Decode(setupKey string) (*Payload, error) {
 // refuses keys older than what's applied, and force replaces every master
 // with this one.
 func Accept(st *config.State, p *Payload, force bool) error {
+	if mine := instance.Current().Name; p.Instance != mine {
+		return fmt.Errorf("this setup key is for %s, but this is %s: run it with %s",
+			instanceName(p.Instance), instanceName(mine), commandFor(p.Instance))
+	}
 	if force {
 		st.Managed, st.More = nil, nil
 	}
@@ -180,4 +188,18 @@ func namesFit(st *config.State, p *Payload) error {
 		}
 	}
 	return nil
+}
+
+func instanceName(n string) string {
+	if n == "" {
+		return "the default NeoTunnel instance"
+	}
+	return "NeoTunnel instance " + n
+}
+
+func commandFor(n string) string {
+	if n == "" {
+		return "neotunnel apply"
+	}
+	return "neotunnel-" + n + " apply (installed with: install.sh --instance " + n + ")"
 }

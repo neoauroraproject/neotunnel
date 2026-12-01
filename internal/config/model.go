@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+
+	"neotunnel/internal/instance"
 )
 
 const SchemaVersion = 1
@@ -140,7 +142,7 @@ const (
 // Defaults pre-fill the advanced options of new tunnels and forwards.
 type Defaults struct {
 	Encrypt     string `json:"encrypt,omitempty"`      // IPsec cipher for new tunnels to NeoTunnel servers
-	MTUProbe    bool   `json:"mtu_probe,omitempty"`    // measure the path MTU of new tunnels
+	MTUProbe    bool   `json:"mtu_probe,omitempty"`    // unused: every tunnel's path MTU is measured
 	Obfs        bool   `json:"obfs,omitempty"`         // run new tunnels over a NeoObfs layer
 	Padding     int    `json:"padding,omitempty"`      // NeoObfs random padding
 	ForwardMode string `json:"forward_mode,omitempty"` // nat, transparent, proxy, relay
@@ -342,8 +344,9 @@ type Tunnel struct {
 	Port uint16 `json:"port,omitempty"`
 	MTU  int    `json:"mtu,omitempty"` // 0 = automatic
 	TTL  uint8  `json:"ttl,omitempty"` // 0 = 255
-	// MTUProbe measures the path MTU to the far end and sizes the tunnel
-	// from it (re-checked periodically) instead of assuming 1500.
+	// MTUProbe is kept for older states and peers: every tunnel is now
+	// sized from the measured path MTU to its far end (re-checked
+	// periodically), unless its MTU is set by hand.
 	MTUProbe bool `json:"mtu_probe,omitempty"`
 	// NoDF clears the Don't-Fragment bit on the outer packets, so an
 	// oversized packet is fragmented on the path instead of dropped. Default
@@ -430,7 +433,7 @@ type Tunnel struct {
 const MaxRelayPorts = 3
 
 // LegacyRelayPort is the fixed relay port of versions before RelayPorts.
-const LegacyRelayPort = 7712
+var LegacyRelayPort = uint16(instance.Current().RelayPort)
 
 // IsStream reports whether the tunnel is a connection tunnel.
 func (t Tunnel) IsStream() bool {
@@ -744,7 +747,8 @@ func ValidForwardMode(mode string, version int, proto string) error {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,9}$`)
 
-// ValidName enforces names that fit Linux interface names as "nt-<name>".
+// ValidName enforces names that fit Linux interface names as "nt-<name>"
+// (the instance's prefix, at most 3 characters, and lanes ".N").
 func ValidName(s string) error {
 	if !nameRe.MatchString(s) {
 		return fmt.Errorf("invalid name %q: use 1-10 chars of a-z, 0-9, '-'", s)

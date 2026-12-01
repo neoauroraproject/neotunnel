@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"neotunnel/internal/instance"
 )
 
 var root = "/proc/sys"
@@ -75,6 +77,9 @@ func SetIface(iface, key, value string) error {
 	return os.WriteFile(p, []byte(value), 0o644)
 }
 
+// File is where boost persists the profile (one file per instance).
+var File = instance.Current().Sysctl
+
 // ApplyBoost sets the profile now and persists it across reboots.
 func ApplyBoost() error {
 	all := map[string]string{}
@@ -94,7 +99,7 @@ func ApplyBoost() error {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "%s = %s\n", k, all[k])
 	}
-	if err := os.WriteFile("/etc/sysctl.d/90-neotunnel.conf", []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(File, []byte(b.String()), 0o644); err != nil {
 		return err
 	}
 	return set(all)

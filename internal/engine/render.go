@@ -12,17 +12,25 @@ import (
 	"time"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/pmtu"
 )
 
+// Interface prefixes: nt- and ntx- (temporary test tunnels) for the
+// default instance, a named one's own otherwise.
+var (
+	IfPrefix    = instance.Current().IfPrefix
+	BenchPrefix = instance.Current().BenchPrefix
+)
+
+// WireGuardPort is a WireGuard tunnel's port when it has none of its own.
+var WireGuardPort = uint16(instance.Current().WGPort)
+
 const (
-	IfPrefix      = "nt-"
-	BenchPrefix   = "ntx-" // temporary test tunnels
-	DefaultMTU    = 1500
-	DefaultTTL    = 255
-	DefaultPort   = 4789 // VXLAN
-	GenevePort    = 6081
-	WireGuardPort = 51820
+	DefaultMTU  = 1500
+	DefaultTTL  = 255
+	DefaultPort = 4789 // VXLAN
+	GenevePort  = 6081
 )
 
 // LinkSpec is one interface this node must have, fully resolved.
@@ -47,9 +55,12 @@ type LinkSpec struct {
 	VNI     uint32      `json:"vni,omitempty"`
 	Port    uint16      `json:"port,omitempty"`
 	FOU     bool        `json:"fou,omitempty"` // Port is a FOU (UDP) encapsulation port
-	TTL     uint8       `json:"ttl"`
-	MTU     int         `json:"mtu"`
-	NoDF    bool        `json:"no_df,omitempty"`
+	// Router: the far end doesn't run NeoTunnel (a MikroTik...), whose
+	// keepalives come back through the tunnel (see acceptKeepalives).
+	Router bool  `json:"router,omitempty"`
+	TTL    uint8 `json:"ttl"`
+	MTU    int   `json:"mtu"`
+	NoDF   bool  `json:"no_df,omitempty"`
 	// IgnoreDF: fragment oversized packets even when the inner one sets DF.
 	IgnoreDF bool           `json:"ignore_df,omitempty"`
 	DSCP     uint8          `json:"dscp,omitempty"`
@@ -356,10 +367,10 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 		} else if local, err = resolve(remote); err != nil {
 			return nil, fmt.Errorf("no route to %s: %w", remote, err)
 		}
-		if t.MTUProbe {
-			if m := pmtu.Cached(remote.Unmap()); m > 0 {
-				underMTU = m
-			}
+		// Every tunnel is sized from the measured path (the daemon keeps
+		// it fresh, see daemon.probeMTUs); 1500 until it is measured.
+		if m := pmtu.Cached(remote.Unmap()); m > 0 {
+			underMTU = m
 		}
 	}
 	remote, local = remote.Unmap(), local.Unmap()
@@ -417,6 +428,7 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 	if keyless {
 		overhead -= 4
 	}
+	s.Router = parent == nil && t.Sides[other].Node == ""
 	if t.Kind == config.KindObfs {
 		overhead += t.Padding
 	}

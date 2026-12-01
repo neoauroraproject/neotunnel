@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/vishvananda/netlink"
+
+	"neotunnel/internal/forward"
 )
 
 // Of reports who uses each of ports (by key), from one read of the
@@ -98,7 +100,7 @@ func dayRecord() []seen {
 	var out []seen
 	now := time.Now().Unix()
 	for _, set := range []string{"c4", "c6"} {
-		b, err := exec.Command("nft", "-j", "list", "set", "inet", "neotunnel_seen", set).Output()
+		b, err := exec.Command("nft", "-j", "list", "set", "inet", forward.SeenTable, set).Output()
 		if err != nil {
 			continue
 		}

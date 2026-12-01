@@ -22,6 +22,7 @@ import (
 	"neotunnel/internal/fleet"
 	"neotunnel/internal/forward"
 	"neotunnel/internal/identity"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/service"
 	"neotunnel/internal/traffic"
 )
@@ -265,7 +266,7 @@ func RemovePeer(name string) (Change, error) {
 		return nil
 	})
 	if err == nil && peer.Paired() && left != nil {
-		ch.Cleanup = &Cleanup{Peer: name, Command: "neotunnel master forget " + st.Self, Error: left.Error()}
+		ch.Cleanup = &Cleanup{Peer: name, Command: instance.Current().Command + " master forget " + st.Self, Error: left.Error()}
 	}
 	return ch, err
 }
@@ -361,6 +362,11 @@ func (r *ForwardRequest) check(st *config.State) error {
 		if err := checkOwnPorts(st, *r, *t); err != nil {
 			return err
 		}
+	}
+	// A tunnel to another NeoTunnel server on one of the ports moves off
+	// it afterwards (afterForward); one to a router can't.
+	if err := routerPortHit(st, r.Proto, r.Ports); err != nil {
+		return err
 	}
 	if r.Mode == config.ForwardSocks {
 		r.Public = false // a proxy's connections go to the internet
@@ -571,6 +577,9 @@ func AddForward(r ForwardRequest) (Change, error) {
 		s.Forwards = append(s.Forwards, f)
 		return nil
 	})
+	if err == nil {
+		afterForward(&ch)
+	}
 	return ch, err
 }
 
@@ -631,6 +640,9 @@ func UpdateForward(r ForwardRequest) (Change, error) {
 		}
 		return fmt.Errorf("no forward of %s on %s", r.WasPorts, r.WasTunnel)
 	})
+	if err == nil {
+		afterForward(&ch)
+	}
 	if err == nil && wasKey != "" && wasKey != nowKey {
 		// The port's traffic, and a buyer's quota period, go with it.
 		if err := traffic.RequestRename(traffic.Port+wasKey, traffic.Port+nowKey); err != nil {
@@ -798,7 +810,47 @@ func portsFree(s *config.State, ports, proto, skipTunnel string) error {
 			}
 		}
 	}
+	// Another NeoTunnel instance on this server forwarding the port would
+	// take its packets (or lose them to this one).
+	for _, o := range siblingStates() {
+		for _, f := range o.st.Forwards {
+			if f.Node != o.st.Self || !protoOverlap(f.Proto, proto) {
+				continue
+			}
+			for p := range expand(f.Ports) {
+				if want[p] {
+					return fmt.Errorf("port %d is already forwarded by %s", p, o.what)
+				}
+			}
+		}
+		if o.st.Panel != nil && want[o.st.Panel.Port] {
+			return fmt.Errorf("port %d is the panel of %s", o.st.Panel.Port, o.what)
+		}
+	}
 	return nil
+}
+
+type sibling struct {
+	what string
+	st   *config.State
+}
+
+// siblingStates are the other NeoTunnel instances on this server (none
+// on a server with only the default instance), read-only.
+func siblingStates() []sibling {
+	var out []sibling
+	for _, in := range instance.Siblings() {
+		st, err := config.LoadDir(in.Dir)
+		if err != nil {
+			continue
+		}
+		what := "the default NeoTunnel (neotunnel)"
+		if in.Named() {
+			what = "NeoTunnel instance " + in.Name + " (" + in.Command + ")"
+		}
+		out = append(out, sibling{what, st})
+	}
+	return out
 }
 
 func protoOverlap(a, b string) bool {

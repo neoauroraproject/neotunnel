@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
+	"neotunnel/internal/sysctl"
 )
 
 // Interface aliases mark what we own:
@@ -22,10 +25,13 @@ import (
 //	neotunnel-bench:<expiry>:<hash>  temporary test tunnel, removed after expiry
 //	neotunnel-user:<hash>            user-space tunnel (NeoObfs, EoIP), owned by the
 //	                                 daemon process that holds its TUN/TAP device
-const (
-	aliasPersistent = "neotunnel:"
-	aliasBench      = "neotunnel-bench:"
-	aliasUser       = "neotunnel-user:"
+//
+// A named instance has tags of its own ("neotunnel@neofast:..."), which no
+// default tag is a prefix of: each instance only ever sees its own.
+var (
+	aliasPersistent = instance.Current().AliasPersistent
+	aliasBench      = instance.Current().AliasBench
+	aliasUser       = instance.Current().AliasUser
 )
 
 // ip6tnl flag: don't insert the 8-byte encapsulation-limit option header.
@@ -164,12 +170,31 @@ func configure(cur netlink.Link, s LinkSpec) error {
 	if aerr := syncAddrs(cur, addrs); aerr != nil {
 		err = errors.Join(err, aerr)
 	}
+	acceptKeepalives(s)
 	if cur.Attrs().Flags&net.FlagUp == 0 {
 		if uerr := netlink.LinkSetUp(cur); uerr != nil {
 			return errors.Join(err, fmt.Errorf("bring up %s: %w", s.Name, uerr))
 		}
 	}
 	return err
+}
+
+// acceptKeepalives lets a router's GRE, IPIP and 6to4 keepalives through.
+// MikroTik (keepalive=10s,10 by default) sends, inside the tunnel, a packet
+// from this server's address back to itself, which the kernel drops as
+// martian unless accept_local is on: the router then never hears its
+// keepalives back and keeps the tunnel down. NeoTunnel at both ends sends
+// none, so only tunnels to a router need it.
+func acceptKeepalives(s LinkSpec) {
+	if !s.Router || !s.Remote.Is4() {
+		return
+	}
+	switch s.Kind {
+	case config.KindGRE, config.KindIPIP, config.KindSIT:
+		if err := sysctl.SetIface(s.Name, "accept_local", "1"); err != nil {
+			log.Printf("%s: a router's keepalives won't come back: %v", s.Name, err)
+		}
+	}
 }
 
 func syncAddrs(l netlink.Link, want []netip.Prefix) error {
@@ -211,6 +236,86 @@ func explain(err error) error {
 		return fmt.Errorf("%w (kernel module missing? try: modprobe the tunnel module)", err)
 	}
 	return err
+}
+
+// keylessType is the kernel link type of a kind that has no key: the kernel
+// tells two of them apart by their addresses alone (a FOU port doesn't
+// count), so only one may run between the same two addresses.
+func keylessType(k config.Kind) string {
+	switch k {
+	case config.KindSIT:
+		return "sit"
+	case config.KindIPIP:
+		return "ipip"
+	case config.KindIPIP6, config.KindIP6IP6:
+		return "ip6tnl"
+	}
+	return ""
+}
+
+// linkEnds returns a keyless tunnel link's addresses.
+func linkEnds(l netlink.Link) (local, remote net.IP, ok bool) {
+	switch v := l.(type) {
+	case *netlink.Sittun:
+		return v.Local, v.Remote, true
+	case *netlink.Iptun:
+		return v.Local, v.Remote, true
+	case *netlink.Ip6tnl:
+		return v.Local, v.Remote, true
+	}
+	return nil, nil, false
+}
+
+// holder finds the interface that already runs s's keyless kind between
+// s's two addresses (what makes creating s fail with "file exists").
+func holder(s LinkSpec) netlink.Link {
+	typ := keylessType(s.Kind)
+	if typ == "" {
+		return nil
+	}
+	ls, err := netlink.LinkList()
+	if err != nil {
+		return nil
+	}
+	for _, l := range ls {
+		if l.Type() != typ || l.Attrs().Name == s.Name {
+			continue
+		}
+		lo, re, ok := linkEnds(l)
+		if ok && lo.Equal(toIP(s.Local)) && re.Equal(toIP(s.Remote)) {
+			return l
+		}
+	}
+	return nil
+}
+
+// freeEnds clears the way for s when the kernel already has a keyless
+// tunnel between its addresses. One of ours that no tunnel wants (left
+// behind, renamed, or a speed test's) is removed and true returned, so the
+// caller retries. Anything else is explained: an interface of another
+// NeoTunnel instance or another program is never touched.
+func freeEnds(s LinkSpec, want map[string]bool) (bool, error) {
+	l := holder(s)
+	if l == nil {
+		return false, nil
+	}
+	a := l.Attrs()
+	mine := ourAlias(a.Alias) || ourName(a.Name)
+	if mine && !want[a.Name] {
+		if err := delLink(l); err != nil {
+			return false, fmt.Errorf("remove leftover %s holding %s→%s: %w", a.Name, s.Local, s.Remote, err)
+		}
+		return true, nil
+	}
+	who := "another program"
+	switch {
+	case mine:
+		who = "tunnel " + strings.TrimPrefix(a.Name, IfPrefix)
+	case strings.HasPrefix(a.Alias, "neotunnel"):
+		who = "another NeoTunnel instance"
+	}
+	return false, fmt.Errorf("interface %s (%s) already runs %s between %s and %s, and the kernel allows only one, even on another UDP port: remove it (ip link del %s) or pick GRE/GENEVE",
+		a.Name, who, l.Type(), s.Local, s.Remote, a.Name)
 }
 
 // owned lists our interfaces keyed by name, with their alias.

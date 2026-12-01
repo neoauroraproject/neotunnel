@@ -13,6 +13,7 @@ import (
 	"neotunnel/internal/agent"
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
+	"neotunnel/internal/instance"
 )
 
 // up is a candidate running on both ends: the interfaces to remove after
@@ -130,7 +131,7 @@ func (c Candidate) withPort(p uint16) Candidate {
 // freeTestPort picks a random port that is free here for both TCP and UDP.
 func freeTestPort() (uint16, error) {
 	for i := 0; i < 50; i++ {
-		p := uint16(20000 + rand.IntN(40000))
+		p := uint16(instance.Current().PortMin + rand.IntN(instance.Current().PortMax-instance.Current().PortMin))
 		if portFree(p) {
 			return p, nil
 		}

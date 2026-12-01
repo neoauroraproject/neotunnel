@@ -5,16 +5,20 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"neotunnel/internal/instance"
 )
 
 // LegacyAgentPort is where every node's agent listened before each got a
 // port of its own. A fixed, well-known port is easy to single out on a
 // filtered path, so a node now picks a random one once and keeps it.
-const LegacyAgentPort = 7710
+var LegacyAgentPort = instance.Current().LegacyAgentPort
 
-const (
-	agentPortMin = 20000
-	agentPortMax = 60000
+// The range random ports are picked from (20000-60000 for the default
+// instance; a named one has its own).
+var (
+	agentPortMin = instance.Current().PortMin
+	agentPortMax = instance.Current().PortMax
 )
 
 // ListenAgentPort is this node's own agent port (7710 until it has one).
@@ -71,8 +75,9 @@ func EnsureAgentPort(s *State, free func(port int) bool) bool {
 // something: the service's other ports, the panel, tunnels and forwards,
 // and the comparison's test ports.
 func (s *State) usedPorts() map[int]bool {
-	used := map[int]bool{LegacyAgentPort: true, 7711: true, 7712: true, FetchPort: true}
-	for p := 40417; p <= 40422; p++ {
+	in := instance.Current()
+	used := map[int]bool{LegacyAgentPort: true}
+	for _, p := range in.FixedPorts() {
 		used[p] = true
 	}
 	if s.Panel != nil {

@@ -1,8 +1,11 @@
 package mikrotik
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/curve25519"
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
@@ -57,6 +60,7 @@ func TestCommands(t *testing.T) {
 		{"gre", []config.Tunnel{gre}, nil, `# NeoTunnel gre (gre): RouterOS v7 commands for the router at 198.51.100.7
 # NeoTunnel server: 203.0.113.1
 /interface gre add name=nt-gre remote-address=203.0.113.1 mtu=1476 dscp=46 comment="NeoTunnel gre"
+/interface gre set [find name=nt-gre] !keepalive
 /ip address add address=10.77.0.6/30 interface=nt-gre comment="NeoTunnel gre"
 `},
 		{"ipip with forwards", []config.Tunnel{remote("ip", config.KindIPIP)}, []config.Forward{
@@ -65,6 +69,7 @@ func TestCommands(t *testing.T) {
 		}, `# NeoTunnel ip (ipip): RouterOS v7 commands for the router at 198.51.100.7
 # NeoTunnel server: 203.0.113.1
 /interface ipip add name=nt-ip remote-address=203.0.113.1 mtu=1480 comment="NeoTunnel ip"
+/interface ipip set [find name=nt-ip] !keepalive
 /ip address add address=10.77.0.6/30 interface=nt-ip comment="NeoTunnel ip"
 # Ports forwarded here arrive on 10.77.0.6 from 10.77.0.5 (connected, no route needed):
 #   tcp 443,8080-8090 -> same port
@@ -75,7 +80,9 @@ func TestCommands(t *testing.T) {
 		{"6to4 stack", []config.Tunnel{sit, ipip6}, nil, `# NeoTunnel mk (6to4): RouterOS v7 commands for the router at 198.51.100.7
 # NeoTunnel server: 203.0.113.1
 /interface 6to4 add name=nt-mk-6 remote-address=203.0.113.1 mtu=1480 comment="NeoTunnel mk-6"
+/interface 6to4 set [find name=nt-mk-6] !keepalive
 /interface ipipv6 add name=nt-mk remote-address=fd00:1:2:3::1 local-address=fd00:1:2:3::2 mtu=1440 comment="NeoTunnel mk"
+/interface ipipv6 set [find name=nt-mk] !keepalive
 /ipv6 address add address=fd00:1:2:3::2/64 interface=nt-mk-6 advertise=no comment="NeoTunnel mk-6"
 /ip address add address=10.77.0.6/30 interface=nt-mk comment="NeoTunnel mk"
 `},
@@ -119,10 +126,8 @@ func TestCommands(t *testing.T) {
 `},
 		{"wireguard no keepalive", []config.Tunnel{wgOff}, nil, `# NeoTunnel wgk (wireguard): RouterOS v7 commands for the router at 198.51.100.7
 # NeoTunnel server: 203.0.113.1
-/interface wireguard add name=nt-wgk listen-port=51822 mtu=1440 comment="NeoTunnel wgk"
+/interface wireguard add name=nt-wgk listen-port=51822 mtu=1440 private-key="WG_PRIV" comment="NeoTunnel wgk"
 /interface wireguard peers add interface=nt-wgk public-key="WG_PUB" endpoint-address=203.0.113.1 endpoint-port=51822 allowed-address=10.77.0.5/32 comment="NeoTunnel wgk"
-# give NeoTunnel the router's public key (peer key):
-:put [/interface wireguard get nt-wgk public-key]
 /ip address add address=10.77.0.6/30 interface=nt-wgk comment="NeoTunnel wgk"
 `},
 	}
@@ -137,6 +142,11 @@ func TestCommands(t *testing.T) {
 			want := tc.want
 			if top.Kind == config.KindWireGuard {
 				want = strings.ReplaceAll(want, "WG_PUB", wgPub(t, top))
+				priv, err := engine.WireGuardPrivateKey(top, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = strings.ReplaceAll(want, "WG_PRIV", priv)
 			}
 			if got != want {
 				t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -184,4 +194,20 @@ func wgPub(t *testing.T, tn config.Tunnel) string {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// The key the router is given is the one NeoTunnel expects of it: its
+// public half is what this server's side derives for the far end.
+func TestRouterWireGuardKeyMatches(t *testing.T) {
+	tn := remote("wgk", config.KindWireGuard)
+	priv, err := engine.WireGuardPrivateKey(tn, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := base64.StdEncoding.DecodeString(priv)
+	pub, _ := curve25519.X25519(b, curve25519.Basepoint)
+	want, _ := engine.WireGuardPublicKey(tn, 1)
+	if base64.StdEncoding.EncodeToString(pub) != want {
+		t.Error("the router's private key doesn't match the public key NeoTunnel peers with")
+	}
 }

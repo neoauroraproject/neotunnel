@@ -5,11 +5,14 @@ package agent
 import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/neoexit"
 	"neotunnel/internal/traffic"
 )
 
-const DefaultPort = 7710
+// DefaultPort is the agent port of nodes from before each had its own
+// (7710 for the default instance).
+var DefaultPort = instance.Current().LegacyAgentPort
 
 type RegisterRequest struct {
 	Token     string `json:"token"`

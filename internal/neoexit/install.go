@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 )
 
 const (
@@ -224,6 +225,9 @@ type Installed struct {
 // install, or an upgrade that keeps the settings.
 func Install(ctx context.Context, version string) (Installed, error) {
 	var res Installed
+	if err := sharedOnly(); err != nil {
+		return res, err
+	}
 	arch := runtime.GOARCH
 	if !Cached(version, arch) {
 		return res, fmt.Errorf("NeoExit %s for %s isn't downloaded", version, arch)
@@ -252,6 +256,9 @@ func Install(ctx context.Context, version string) (Installed, error) {
 
 // Uninstall removes NeoExit and its settings from this server.
 func Uninstall() error {
+	if err := sharedOnly(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(BinPath); err != nil {
 		return errors.New("NeoExit isn't installed here")
 	}
@@ -334,4 +341,14 @@ func NewestCached(arch string) string {
 		}
 	}
 	return best
+}
+
+// sharedOnly refuses to install or remove NeoExit from a named NeoTunnel
+// instance: there is one NeoExit per server, which the default instance
+// manages (a named instance still uses it when it is there).
+func sharedOnly() error {
+	if in := instance.Current(); in.Named() {
+		return fmt.Errorf("NeoExit is shared by the whole server; install or remove it with the default NeoTunnel (neotunnel), not instance %s", in.Name)
+	}
+	return nil
 }

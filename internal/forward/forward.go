@@ -11,11 +11,25 @@ import (
 	"sync"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/relay"
 )
 
 // Reserved ports are never forwarded so a typo can't lock you out.
-var Reserved = map[int]string{22: "SSH", 7710: "neotunnel agent", 7711: "neotunnel probe", relay.RelayPort: "neotunnel relay", config.FetchPort: "neotunnel downloads"}
+var Reserved = map[int]string{22: "SSH", config.LegacyAgentPort: "neotunnel agent", instance.Current().ProbePort: "neotunnel probe", relay.RelayPort: "neotunnel relay", config.FetchPort: "neotunnel downloads"}
+
+// The instance's nftables tables ("inet neotunnel", ...) and interface
+// wildcards ("nt-*", "ntx-*").
+var (
+	Table      = instance.Current().Table("")
+	fetchTable = instance.Current().Table("fetch")
+	ipsecTable = instance.Current().Table("ipsec")
+	rawTable   = instance.Current().Table("raw")
+	ifGlob     = instance.Current().IfGlob()
+	benchGlob  = instance.Current().BenchGlob()
+	// returnMarks are the top 16 bits of every ReturnMark.
+	returnMarks = instance.Current().MarkClass << 16
+)
 
 type Rule struct {
 	Iface string
@@ -165,14 +179,14 @@ type Protect struct {
 
 // transparentMark tags connections forwarded transparently on this node so
 // the postrouting chain leaves their source address alone.
-const transparentMark = 0x4e550001
+var transparentMark = instance.Current().MarkTransparent
 
 // ReturnMark is the connection and routing mark of a tunnel's return path
 // (the engine uses it for the policy routing rule as well).
 func ReturnMark(tunnel string) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(tunnel))
-	return 0x4e540000 | h.Sum32()&0xffff
+	return returnMarks | h.Sum32()&0xffff
 }
 
 // Public is a tunnel whose forwards go to its far server's public address.
@@ -196,7 +210,7 @@ func PublicMark(tunnel string) uint32 {
 }
 
 // publicMarks are the top 16 bits of every PublicMark.
-const publicMarks = 0x4e560000
+var publicMarks = instance.Current().MarkPublic
 
 // IsPublicMark reports whether m is a PublicMark.
 func IsPublicMark(m uint32) bool { return m&0xffff0000 == publicMarks }

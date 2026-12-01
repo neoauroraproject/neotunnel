@@ -1,20 +1,24 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/failover"
 	"neotunnel/internal/firewall"
 	"neotunnel/internal/forward"
 	"neotunnel/internal/guard"
+	"neotunnel/internal/instance"
 	"neotunnel/internal/relay"
 	"neotunnel/internal/sysctl"
 )
@@ -72,37 +76,11 @@ func Apply(st *config.State) Result {
 	want := map[string]bool{}
 	for _, s := range specs {
 		want[s.Name] = true
-		if s.Userspace {
-			if us == nil {
-				continue // the daemon owns it
-			}
-			if err := adopt(s); err != nil {
-				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: %w", s.Tunnel, err))
-			}
-			if err := shape(s.Name, s.RateMbit, s.QueueMbit); err != nil {
-				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: speed limit: %w", s.Tunnel, err))
-			}
-			if err := tune(s); err != nil {
-				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: profile: %w", s.Tunnel, err))
-			}
-			continue
-		}
-		created, err := ensure(s, aliasPersistent+s.Hash())
-		if err != nil {
-			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: %w", s.Tunnel, err))
-			continue
-		}
-		if created {
-			res.Created = append(res.Created, s.Name)
-		}
-		if err := shape(s.Name, s.RateMbit, s.QueueMbit); err != nil {
-			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: speed limit: %w", s.Tunnel, err))
-		}
-		if err := tune(s); err != nil {
-			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: profile: %w", s.Tunnel, err))
-		}
 	}
 
+	// What no tunnel wants goes first: a deleted or renamed tunnel's
+	// interface still holding the same two addresses would otherwise stop
+	// its replacement from being created (keyless kinds such as SIT).
 	have, err := owned()
 	if err != nil {
 		res.Errors = append(res.Errors, err)
@@ -127,6 +105,46 @@ func Apply(st *config.State) Result {
 			if err := delLink(l); err == nil {
 				res.Removed = append(res.Removed, l.Attrs().Name)
 			}
+		}
+	}
+
+	for _, s := range specs {
+		if s.Userspace {
+			if us == nil {
+				continue // the daemon owns it
+			}
+			if err := adopt(s); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: %w", s.Tunnel, err))
+			}
+			if err := shape(s.Name, s.RateMbit, s.QueueMbit); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: speed limit: %w", s.Tunnel, err))
+			}
+			if err := tune(s); err != nil {
+				res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: profile: %w", s.Tunnel, err))
+			}
+			continue
+		}
+		created, err := ensure(s, aliasPersistent+s.Hash())
+		if errors.Is(err, unix.EEXIST) {
+			retry, ferr := freeEnds(s, want)
+			if retry {
+				created, err = ensure(s, aliasPersistent+s.Hash())
+			} else if ferr != nil {
+				err = ferr
+			}
+		}
+		if err != nil {
+			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: %w", s.Tunnel, err))
+			continue
+		}
+		if created {
+			res.Created = append(res.Created, s.Name)
+		}
+		if err := shape(s.Name, s.RateMbit, s.QueueMbit); err != nil {
+			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: speed limit: %w", s.Tunnel, err))
+		}
+		if err := tune(s); err != nil {
+			res.Errors = append(res.Errors, fmt.Errorf("tunnel %s: profile: %w", s.Tunnel, err))
 		}
 	}
 
@@ -192,7 +210,7 @@ func adopt(s LinkSpec) error {
 
 // ServicePorts are the fixed ports every node listens on; the agent's own
 // port (or ports) comes from the node's configuration.
-var ServicePorts = []string{"7711"}
+var ServicePorts = []string{strconv.Itoa(instance.Current().ProbePort)}
 
 // firewallNeeds lists what a host firewall (ufw) must let through.
 func firewallNeeds(st *config.State, specs []LinkSpec, rs forward.Ruleset, streamPorts []uint16) firewall.Needs {
@@ -239,7 +257,7 @@ func firewallNeeds(st *config.State, specs []LinkSpec, rs forward.Ruleset, strea
 			continue
 		}
 		if len(e.Listen) == 0 {
-			open(relay.RelayPort)
+			open(uint16(relay.RelayPort))
 		}
 		for _, p := range e.Listen {
 			open(p)

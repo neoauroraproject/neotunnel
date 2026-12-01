@@ -28,10 +28,12 @@ import (
 	"strings"
 
 	"neotunnel/internal/config"
+	"neotunnel/internal/instance"
 )
 
 // Table is the guard's nftables table.
-const Table = "neotunnel_guard"
+// (neotunnel_guard for the default instance; a named one has its own.)
+var Table = instance.Current().Table("guard")
 
 // Socket is a port a program listens on.
 type Socket struct {
@@ -77,12 +79,10 @@ func IsXray(process string) bool {
 // skipProcess: sockets of these programs are covered otherwise (NeoTunnel's
 // own: the agent and test ports are for peers, forwards come from the
 // configuration; sshd: always open).
+// Another NeoTunnel instance on the server is a program like any other:
+// its ports stay open.
 func skipProcess(p string) bool {
-	switch p {
-	case "neotunnel", "sshd":
-		return true
-	}
-	return false
+	return p == instance.Current().Process || p == "sshd"
 }
 
 // Classify lists the ports to open: the forwards and what programs listen

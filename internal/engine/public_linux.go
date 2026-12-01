@@ -7,6 +7,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"neotunnel/internal/forward"
+	"neotunnel/internal/instance"
 )
 
 // Forwards to the far server's public address (config.Forward.Public): that
@@ -18,7 +19,9 @@ import (
 //
 //	7695  fwmark P lookup P          P: forward.PublicMark(tunnel)
 //	table P: <far public> via <far inner> dev <tunnel>
-const publicRulePriority = 7695
+//
+// (7695 for the default instance; a named one has its own.)
+var publicRulePriority = instance.Current().PrioPublic
 
 func syncPublic(ps []forward.Public, specs []LinkSpec) []error {
 	var errs []error
