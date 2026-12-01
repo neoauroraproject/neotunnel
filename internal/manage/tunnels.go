@@ -345,9 +345,12 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 			req.Encrypt = "" // a connection tunnel's cipher doesn't step
 		}
 	}
-	if req.Obfs && mode.Crypt {
+	if req.Obfs && mode.Crypt && mode.Name != "wireguard" {
 		req.Obfs = false // already encrypted; a second layer only costs speed
 	}
+	// WireGuard over NeoObfs is kept: on a path whose DPI knows WireGuard's
+	// handshake, the NeoObfs layer hides it (its port is the outer one; the
+	// WireGuard layer gets a port of its own inside, see NewTunnel).
 	auto := req.Encrypt == config.EncryptAuto && !mode.Crypt && !req.Obfs && !req.WireGuard
 	if req.Encrypt == config.EncryptAuto {
 		req.Encrypt = "" // the first step of automatic encryption

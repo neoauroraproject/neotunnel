@@ -31,3 +31,28 @@ func TestRouterRefusesWhatOnlyNeoTunnelDoes(t *testing.T) {
 		}
 	}
 }
+
+// WireGuard may run inside NeoObfs: NeoObfs at the bottom on the outer
+// port, WireGuard over it on a port of its own (not the default 51820 on
+// every address, which X-UI or another tunnel may hold).
+func TestWireGuardOverObfs(t *testing.T) {
+	listen(t, "udp/51820")
+	st := testState()
+	name, defs, err := PlanTunnel(st, TunnelRequest{Peer: "edge", Mode: "wireguard", Obfs: true, Port: 8443})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 2 || defs[0].Kind != config.KindObfs || defs[1].Kind != config.KindWireGuard || defs[1].Name != name {
+		t.Fatalf("stack: %+v", defs)
+	}
+	if defs[0].Port != 8443 || defs[1].Over != defs[0].Name {
+		t.Errorf("NeoObfs on %d, WireGuard over %q", defs[0].Port, defs[1].Over)
+	}
+	if p := defs[1].Port; p == 0 || p == 51820 || p == 8443 {
+		t.Errorf("WireGuard layer port %d", p)
+	}
+	// Other encrypted kinds still take no second layer.
+	if _, defs, err := PlanTunnel(st, TunnelRequest{Peer: "edge", Mode: "obfs", Obfs: true}); err != nil || len(defs) != 1 {
+		t.Errorf("NeoObfs over NeoObfs: %v %d", err, len(defs))
+	}
+}

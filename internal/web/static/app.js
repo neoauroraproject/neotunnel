@@ -3469,6 +3469,10 @@
         ${w.protect === "auto" ? html`<span class="help">ترتیب: بدون رمز، AES-128، AES-256، ChaCha20، NeoObfs. هر بار تانل روی هر دو سرور ری‌استارت می‌شود. اگر پورت‌ها پشتیبانِ سالم داشته باشند، فوری به آن می‌روند و این تانل فقط بررسی می‌شود تا سالم شود.</span>` : ""}
         ${w.protect === "ipsec" ? html`<select class="input" data-bind="wiz.encrypt" style="max-width:300px;margin-top:10px" aria-label="الگوریتم">${ov.ciphers.map((c) => html`<option value="${c.name}" ${w.encrypt === c.name ? "selected" : ""}>${c.title}${c.name === lightCipher(w.peer).name ? " · سبک‌ترین برای این سرورها" : ""}</option>`)}</select>
           <span class="help">${lightCipher(w.peer).why}</span>` : ""}</div>`
+        : w.mode === "wireguard" && w.dest !== "remote" ? html`<div class="field"><span class="lbl">مبهم‌سازی</span><div class="choices">
+          <button type="button" class="choice ${wizProt(w, mode) === "none" ? "on" : ""}" data-act="wiz-protect" data-value="none"><b>WireGuard خالص</b><span>سریع‌ترین؛ رمزنگاری خود WireGuard در کرنل. ولی دست‌دادن (handshake) WireGuard برای DPI قابل تشخیص است.</span></button>
+          <button type="button" class="choice ${wizProt(w, mode) === "obfs" ? "on" : ""}" data-act="wiz-protect" data-value="obfs"><b>${I.mask(15)} WireGuard داخل NeoObfs</b><span>بسته‌های WireGuard داخل NeoObfs می‌روند و روی مسیر مثل نویز دیده می‌شوند؛ وقتی WireGuard بسته یا کند می‌شود. کندتر است، چون NeoObfs در فضای کاربر اجرا می‌شود و دو بار رمز می‌شود.</span></button>
+        </div></div>`
         : html`<div class="note">${mode.crypt ? `${pi.t || w.mode} خودش رمزنگاری می‌کند؛ لایه‌ی دیگری لازم نیست.` : "برای دستگاه دیگر، رمزنگاری را با WireGuard انجام دهید."}</div>`}
       ${wizNoPort(w) ? html`<div class="note">${pi.t || w.mode} با میکروتیک بدون پورت اجرا می‌شود (RouterOS آن را داخل UDP نمی‌برد). اگر مسیر این پروتکل را می‌بندد یا میکروتیک پشت NAT است، WireGuard را انتخاب کنید.</div>` : html`<div class="field"><span class="lbl lbl-i"><label for="w-port">پورت UDP</label> <span class="tag ${mode.udp || w.protect === "obfs" ? "" : "ok"}">${mode.udp || w.protect === "obfs" ? "اختیاری" : "لازم نیست"}</span></span>
         <div class="pf"><input id="w-port" class="input ltr" type="number" min="1" max="65535" data-bind="wiz.port" value="${w.port}" placeholder="${mode.udp || w.protect === "obfs" ? "خودکار" : "خالی = پروتکل خام"}" style="max-width:220px" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}><button type="button" class="btn sm" data-act="random-port" data-path="wiz.port" data-proto="udp" title="یک پورت آزاد تصادفی بین ۲۰۰۰۰ و ۶۰۰۰۰" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}>${I.dice(14)} تصادفی</button></div>
@@ -3511,6 +3515,8 @@
   function wizProt(w, mode) {
     if (w.dest === "remote") return "none";
     if (mode.stream && (w.protect === "obfs" || w.protect === "auto")) return "none";
+    // Encrypted kinds take no IPsec; WireGuard alone may go inside NeoObfs.
+    if (mode.crypt && !mode.stream) return mode.name === "wireguard" && w.protect === "obfs" ? "obfs" : "none";
     return mode.tcp && w.protect === "obfs" ? "none" : w.protect;
   }
   // The forward mode a wizard request uses: a connection tunnel relays.
@@ -3526,7 +3532,7 @@
       <dl class="summary">
         <div><dt>مقصد</dt><dd>${w.dest === "peer" ? w.peer : w.dest === "new" ? w.newName : html`<span class="ltr">${w.remote}</span>`}</dd></div>
         <div><dt>پروتکل</dt><dd>${pi.t || w.mode}${w.underlay === "ipv6" ? " روی IPv6" : ""}</dd></div>
-        <div><dt>محافظت</dt><dd>${mode.crypt ? "رمزنگاری خودِ پروتکل" : prot}</dd></div>
+        <div><dt>محافظت</dt><dd>${mode.crypt ? (wizProt(w, mode) === "obfs" ? "رمزنگاری خودِ پروتکل، داخل NeoObfs" : "رمزنگاری خودِ پروتکل") : prot}</dd></div>
         <div><dt>حالت سرعت</dt><dd>${profileName(w.profile)}</dd></div>
         ${w.gaming ? html`<div><dt>گیمینگ</dt><dd>${gameQueue(w) ? `صف هوشمند روی ${gameQueue(w)} Mbit/s (۹۰٪ سرعت اندازه‌گیری‌شده)` : "صف هوشمند: سرعت اندازه گرفته نشد؛ بعد از ساخت در محدودیت‌های تانل حدود ۹۰٪ سرعت تست را بدهید"}</dd></div>` : ""}
         <div><dt>پورت</dt><dd class="ltr">${w.port ? `${mode.tcp ? "TCP" : "UDP"} ${w.port}` : mode.stream ? "تصادفی" : mode.udp || mode.tcp ? "خودکار" : "پروتکل خام"}${mode.stream ? " + ۲ پورت پشتیبان" : ""}</dd></div>
@@ -3563,8 +3569,10 @@
   }
 
   // The live check of the current choices.
+  // A check's answer belongs to the server it ran against: going back and
+  // picking another one shows that one's results, never the last one's.
   function checkKey(w, mode, opts) {
-    const k = { mode, u: w.underlay, l6: w.underlay === "ipv6" ? w.local6 : "", r6: w.underlay === "ipv6" ? w.remote6 : "" };
+    const k = { to: w.dest === "peer" ? w.peer : w.dest, mode, u: w.underlay, l6: w.underlay === "ipv6" ? w.local6 : "", r6: w.underlay === "ipv6" ? w.remote6 : "" };
     if (opts) Object.assign(k, { p: w.protect, e: w.protect === "ipsec" ? w.encrypt : "", port: +w.port || 0 });
     if (opts && isStreamMode(mode)) Object.assign(k, { rev: !!w.reverse, sni: (w.sni || "").trim() });
     return JSON.stringify(k);
@@ -3674,13 +3682,16 @@
     const w = S.wiz;
     if (!w || !canCheck(w) || w.checkingAll) return;
     w.checkingAll = true;
-    for (const m of S.ov.modes) { const k = checkKey(w, m.name, false); if (!w.checks[k]) w.checks[k] = { state: "run" }; }
+    // The answers are filed under the server asked, even if another one is
+    // picked meanwhile.
+    const at = Object.assign({}, w);
+    for (const m of S.ov.modes) { const k = checkKey(at, m.name, false); if (!w.checks[k]) w.checks[k] = { state: "run" }; }
     drawModal();
     try {
-      const rs = (await api("POST", "check", { peer: w.peer, mode: "6to4", all: true })) || [];
+      const rs = (await api("POST", "check", { peer: at.peer, mode: "6to4", all: true })) || [];
       for (const r of rs) {
         if (/-udp$/.test(r.name)) continue; // the UDP variants answer a different question
-        const k = checkKey(w, r.mode || r.name, false);
+        const k = checkKey(at, r.mode || r.name, false);
         // A kind measured on a tunnel that exists already ("6to4 [t1]") can
         // not be made a second time between the same servers.
         w.checks[k] = r.status === "passed" ? { state: "ok", ping: r.ping_ms, loss: r.loss, mtu: r.mtu, existing: / [[^]]+]$/.test(r.title || "") } : oldPeer(r.error) ? { state: "old", err: r.error } : { state: "bad", err: r.error, cfg: r.status === "skipped" };
@@ -4055,8 +4066,10 @@
     },
     wizard(el) { if (S.menu) closeMenu(true); openWizard(el.dataset.peer ? { peer: el.dataset.peer, mode: el.dataset.mode || "", port: el.dataset.port || "" } : {}); if (el.dataset.gaming) applyGaming(Object.assign(S.wiz, { gaming: true, mode: el.dataset.mode || S.wiz.mode })); if (el.dataset.peer && !el.dataset.mode) S.wiz.mode = "6to4"; S.drawer = null; drawModal(); },
     "wiz-dest"(el) {
+      const was = S.wiz.peer;
       Object.assign(S.wiz, { dest: el.dataset.dest, peer: el.dataset.name || S.wiz.peer });
-      const p = wizPeer(S.wiz); if (p && p.address6) S.wiz.remote6 = p.address6;
+      const p = wizPeer(S.wiz);
+      if (p && (p.address6 || p.name !== was)) S.wiz.remote6 = p.address6 || ""; // never the last server's
       drawModal();
     },
     "wiz-mode"(el) { S.wiz.mode = el.dataset.mode; drawModal(); runCheck(false); },
