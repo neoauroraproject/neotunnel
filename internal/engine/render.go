@@ -75,6 +75,8 @@ type LinkSpec struct {
 	Cipher    string `json:"cipher,omitempty"`  // user-space stream cipher (TCP)
 	Padding   int    `json:"padding,omitempty"`
 	ObfsAES   bool   `json:"obfs_aes,omitempty"`
+	Carrier   string `json:"carrier,omitempty"` // NeoObfs: "" UDP, "dns"
+	FEC       string `json:"fec,omitempty"`     // NeoObfs: "K:M" parities
 	Keepalive int    `json:"keepalive,omitempty"`
 	PeerKey   string `json:"peer_key,omitempty"`
 	Userspace bool   `json:"userspace,omitempty"`
@@ -399,6 +401,8 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 		Secret:    t.Secret,
 		Padding:   t.Padding,
 		ObfsAES:   t.ObfsAES,
+		Carrier:   t.Carrier,
+		FEC:       t.FEC,
 		Keepalive: t.Keepalive,
 		PeerKey:   t.PeerKey,
 		Userspace: ki.Userspace,
@@ -431,6 +435,12 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 	s.Router = parent == nil && t.Sides[other].Node == ""
 	if t.Kind == config.KindObfs {
 		overhead += t.Padding
+		if t.Carrier == config.CarrierDNS {
+			overhead += config.DNSCarrierOverhead
+		}
+		if t.FEC != "" {
+			overhead += config.FECOverhead
+		}
 	}
 	if t.Kind == config.KindTCP && t.Encrypt != "" {
 		// The TCP transport seals its own frames; no IPsec underneath.

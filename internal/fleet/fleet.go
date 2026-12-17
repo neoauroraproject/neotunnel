@@ -236,6 +236,7 @@ func Refresh(ctx context.Context, id *identity.Identity, st *config.State, peer 
 				p.AESNI = s.AESNI
 			}
 			p.ObfsAES = s.ObfsAES
+			p.ObfsCarrier = s.ObfsCarrier
 			p.StreamTunnels = s.StreamTunnels
 			p.StreamTests = s.StreamTests
 			p.StreamFallback = s.StreamFallback

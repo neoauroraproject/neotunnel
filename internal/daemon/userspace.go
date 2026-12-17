@@ -63,10 +63,12 @@ func keepalive(s engine.LinkSpec, def time.Duration) time.Duration {
 }
 
 func obfsConfig(s engine.LinkSpec) obfs.Config {
+	k, m, _ := obfs.ParseFEC(s.FEC) // checked when it was set
 	return obfs.Config{
 		Name: s.Name, Tunnel: keyName(s), Secret: s.Secret, Side: s.Side,
 		Remote: netip.AddrPortFrom(s.Remote, s.Port), Port: s.Port,
 		Padding: s.Padding, Keepalive: keepalive(s, 25*time.Second), AES: s.ObfsAES,
+		Carrier: s.Carrier, Local: s.Local, FECK: k, FECM: m,
 	}
 }
 

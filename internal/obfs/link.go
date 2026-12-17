@@ -30,6 +30,15 @@ type Config struct {
 	// AES uses AES-128-GCM instead of XChaCha20: both ends have AES
 	// instructions, and both must say the same (see package doc).
 	AES bool
+	// Carrier is how datagrams travel: "" plain UDP, CarrierDNS as DNS
+	// queries (see dns.go). Both ends must say the same.
+	Carrier string
+	// Local is this server's address, which the DNS carrier listens on (its
+	// port 53 is often taken on other addresses by a local resolver).
+	Local netip.Addr
+	// FECK and FECM send M parity datagrams after every K data ones (0 =
+	// off); see fec.go. Only the sending end's setting matters.
+	FECK, FECM int
 }
 
 const (
@@ -40,7 +49,7 @@ const (
 	maxSegs  = 128 // packets one super-packet is cut into, at most
 	// maxDatagram is the largest datagram received (the largest inner MTU
 	// is 9000).
-	maxDatagram = 9216 + Overhead + 255
+	maxDatagram = 9216 + Overhead + 255 + DNSOverhead + FECOverhead
 )
 
 // useGRO lets the kernel merge a burst of datagrams into one receive, which
@@ -68,15 +77,23 @@ type Link struct {
 	tun   *os.File
 	vnet  bool // tun has a virtio-net header and offload
 	conn  *net.UDPConn
-	r, w  *mmsg.Conn // batched receives and sends on conn
-	noGSO bool       // UDP GSO failed once (outbound only)
+	out   *net.UDPConn // where datagrams leave from: conn, or the DNS carrier's own socket
+	r, w  *mmsg.Conn   // batched receives on conn and sends on out
+	pre   int          // room in front of each datagram for the carrier (DNSOverhead)
+	noGSO bool         // UDP GSO failed once (outbound only)
 	codec *codec
 	peer  atomic.Pointer[netip.AddrPort]
 	sent  atomic.Int64 // unix nanos of the last datagram sent
-	done  chan struct{}
-	wg    sync.WaitGroup
+	fec   *fecSender   // nil without FEC
+	fecr  *fecReceiver
+	// sealFn seals a data packet in b (outbound only); see outbound.
+	sealFn func(b, pkt []byte, ts uint32) []byte
+	pbuf   []byte // a parity datagram being sealed (under fec.mu)
+	done   chan struct{}
+	wg     sync.WaitGroup
 
 	BadDatagrams atomic.Uint64
+	Rebuilt      atomic.Uint64 // data packets FEC rebuilt
 }
 
 func keys(c Config) (send, recv []byte, err error) {
@@ -107,27 +124,47 @@ func Start(c Config) (*Link, error) {
 			return nil, err
 		}
 	}
+	if c.Carrier != "" && c.Carrier != CarrierDNS {
+		return nil, fmt.Errorf("unknown carrier %q", c.Carrier)
+	}
 	network := "udp4"
 	if c.Remote.Addr().Is6() {
 		network = "udp6"
 	}
-	conn, err := net.ListenUDP(network, &net.UDPAddr{Port: int(c.Port)})
+	conn, out, err := listen(network, c)
 	if err != nil {
-		return nil, fmt.Errorf("listen on UDP %d: %w", c.Port, err)
+		return nil, err
+	}
+	closeAll := func() {
+		conn.Close()
+		if out != conn {
+			out.Close()
+		}
 	}
 	mmsg.SetBuffers(conn, mmsg.SocketBuffer)
+	if out != conn {
+		mmsg.SetBuffers(out, mmsg.SocketBuffer)
+	}
 	r, err1 := mmsg.New(conn, batch)
-	w, err2 := mmsg.New(conn, maxSegs)
+	w, err2 := mmsg.New(out, maxSegs)
 	if err := errors.Join(err1, err2); err != nil {
-		conn.Close()
+		closeAll()
 		return nil, err
 	}
 	tf, vnet, err := openTUN(c.Name)
 	if err != nil {
-		conn.Close()
+		closeAll()
 		return nil, err
 	}
-	l := &Link{cfg: c, tun: tf, vnet: vnet, conn: conn, r: r, w: w, codec: cd, done: make(chan struct{})}
+	l := &Link{cfg: c, tun: tf, vnet: vnet, conn: conn, out: out, r: r, w: w, codec: cd, fecr: newFECReceiver(), done: make(chan struct{})}
+	if c.Carrier == CarrierDNS {
+		l.pre = DNSOverhead
+	}
+	if c.FECK > 0 && c.FECM > 0 {
+		l.fec = newFECSender(c.FECK, c.FECM)
+		l.wg.Add(1)
+		go l.fecTicker()
+	}
 	remote := c.Remote
 	l.peer.Store(&remote)
 	l.wg.Add(2)
@@ -150,7 +187,52 @@ func (l *Link) Close() {
 	close(l.done)
 	l.tun.Close()
 	l.conn.Close()
+	if l.out != l.conn {
+		l.out.Close()
+	}
 	l.wg.Wait()
+}
+
+// listen opens the socket datagrams arrive on and the one they leave from:
+// the same one for plain UDP. The DNS carrier listens on the server's own
+// address (a resolver on 127.0.0.53 keeps the wildcard from port 53) and
+// sends its queries from a port of their own, like a DNS client.
+func listen(network string, c Config) (in, out *net.UDPConn, err error) {
+	if c.Carrier != CarrierDNS {
+		conn, err := net.ListenUDP(network, &net.UDPAddr{Port: int(c.Port)})
+		if err != nil {
+			return nil, nil, fmt.Errorf("listen on UDP %d: %w", c.Port, err)
+		}
+		return conn, conn, nil
+	}
+	local := c.Local
+	in, err = net.ListenUDP(network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, c.Port)))
+	if err != nil && local.IsValid() {
+		// Behind a 1:1 NAT the public address isn't on the server: listen on
+		// the address its packets to the far end leave from.
+		if probe, err2 := net.DialUDP(network, nil, net.UDPAddrFromAddrPort(c.Remote)); err2 == nil {
+			local = probe.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
+			probe.Close()
+			in, err = net.ListenUDP(network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, c.Port)))
+		}
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen on UDP %d for the DNS carrier: %w", c.Port, err)
+	}
+	out, err = net.ListenUDP(network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0)))
+	if err != nil {
+		in.Close()
+		return nil, nil, err
+	}
+	return in, out, nil
+}
+
+// frame wraps a sealed datagram that starts at b[l.pre:] in the carrier.
+func (l *Link) frame(b []byte, d []byte) []byte {
+	if l.pre == 0 {
+		return d
+	}
+	return l.codec.dnsFrame(b, len(d))
 }
 
 func (l *Link) closed() bool {
@@ -162,10 +244,34 @@ func (l *Link) closed() bool {
 	}
 }
 
+// send seals pkt into buf (room(len(pkt)) + l.pre bytes) and sends it.
 func (l *Link) send(typ byte, pkt []byte, buf []byte) {
-	d := l.codec.seal(buf, typ, pkt, uint32(time.Now().Unix()))
-	if _, err := l.conn.WriteToUDPAddrPort(d, *l.peer.Load()); err == nil {
+	d := l.frame(buf, l.codec.seal(buf[l.pre:], typ, pkt, uint32(time.Now().Unix())))
+	if _, err := l.out.WriteToUDPAddrPort(d, *l.peer.Load()); err == nil {
 		l.sent.Store(time.Now().UnixNano())
+	}
+}
+
+// parity sends one FEC parity datagram; called under fec.mu.
+func (l *Link) parity(p []byte) {
+	if n := l.pre + l.codec.room(len(p)); cap(l.pbuf) < n {
+		l.pbuf = make([]byte, n)
+	}
+	l.send(typeParity, p, l.pbuf[:cap(l.pbuf)])
+}
+
+// fecTicker sends the parities of a block that is slow to fill.
+func (l *Link) fecTicker() {
+	defer l.wg.Done()
+	t := time.NewTicker(fecFlush / 2)
+	defer t.Stop()
+	for {
+		select {
+		case <-l.done:
+			return
+		case <-t.C:
+			l.fec.tick(l.parity)
+		}
 	}
 }
 
@@ -175,14 +281,31 @@ func (l *Link) send(typ byte, pkt []byte, buf []byte) {
 // datagram, and they all go out in one system call.
 func (l *Link) outbound() {
 	defer l.wg.Done()
-	buf := make([]byte, l.codec.room(65535))
-	off := nonceLen + headerLen
+	buf := make([]byte, l.pre+l.codec.room(65535))
+	off := l.pre + nonceLen + headerLen
 	start := off
 	if l.vnet {
 		start -= offload.HdrLen
 	}
 	segs, sizes, out := make([][]byte, maxSegs), make([]int, maxSegs), make([][]byte, maxSegs)
 	v6 := l.cfg.Remote.Addr().Is6()
+	// With FEC, a copy of each packet sent (sealing encrypts it in place),
+	// added to the block once the batch is out so no data waits on parity.
+	type sent struct {
+		seq uint64
+		pkt []byte
+	}
+	var pending []sent
+	copies := make([][]byte, maxSegs)
+	l.sealFn = func(b, pkt []byte, ts uint32) []byte {
+		seq := l.codec.next()
+		if l.fec != nil {
+			i := len(pending)
+			copies[i] = append(copies[i][:0], pkt...)
+			pending = append(pending, sent{seq, copies[i]})
+		}
+		return l.frame(b, l.codec.sealSeq(b[l.pre:], typeData, pkt, ts, seq))
+	}
 	for {
 		n, err := l.tun.Read(buf[start : len(buf)-tagLen-l.codec.padding])
 		if err != nil {
@@ -195,34 +318,43 @@ func (l *Link) outbound() {
 		ts := uint32(time.Now().Unix())
 		k := 1
 		if !l.vnet {
-			out[0] = l.codec.seal(buf, typeData, pkt, ts)
+			out[0] = l.seal(buf, pkt, ts)
 		} else if h := offload.ParseHdr(buf[start:]); h.GSOType == offload.GSONone {
 			if offload.Complete(pkt, h) != nil {
 				continue
 			}
-			out[0] = l.codec.seal(buf, typeData, pkt, ts)
+			out[0] = l.seal(buf, pkt, ts)
 		} else {
 			nseg, size := offload.Segments(pkt, h)
 			if nseg == 0 || nseg > maxSegs {
 				continue
 			}
 			for i := range segs[:nseg] {
-				if len(segs[i]) < l.codec.room(size) {
-					segs[i] = make([]byte, l.codec.room(size))
+				if len(segs[i]) < l.pre+l.codec.room(size) {
+					segs[i] = make([]byte, l.pre+l.codec.room(size))
 				}
 			}
 			if k, err = offload.Segment(pkt, h, 0, segs, off, sizes); err != nil {
 				continue
 			}
 			for i := range k {
-				out[i] = l.codec.seal(segs[i], typeData, segs[i][off:off+sizes[i]], ts)
+				out[i] = l.seal(segs[i], segs[i][off:off+sizes[i]], ts)
 			}
 		}
 		if l.write(out[:k], v6) == nil {
 			l.sent.Store(time.Now().UnixNano())
 		}
+		if l.fec != nil {
+			for _, d := range pending[:k] {
+				l.fec.add(d.seq, d.pkt, l.parity)
+			}
+			pending = pending[:0]
+		}
 	}
 }
+
+// seal seals a data packet read into b, framed for the carrier.
+func (l *Link) seal(b, pkt []byte, ts uint32) []byte { return l.sealFn(b, pkt, ts) }
 
 // write sends the datagrams of one read: as one UDP GSO send when they are
 // the same size (no padding), else in one sendmmsg.
@@ -268,6 +400,22 @@ func (l *Link) inbound() {
 	off := nonceLen + headerLen
 	var gro offload.Coalescer
 	write := func(b []byte) error { l.tun.Write(b); return nil }
+	// A packet FEC rebuilt goes to the interface on its own (behind an
+	// empty virtio-net header when it has one).
+	rebuilt := make([]byte, offload.HdrLen+65535)
+	deliver := func(seq uint64, pkt []byte) {
+		if !l.codec.win.accept(seq) {
+			return // it arrived after all
+		}
+		l.Rebuilt.Add(1)
+		if l.vnet {
+			clear(rebuilt[:offload.HdrLen])
+			n := copy(rebuilt[offload.HdrLen:], pkt)
+			l.tun.Write(rebuilt[:offload.HdrLen+n])
+		} else {
+			l.tun.Write(pkt)
+		}
+	}
 	for {
 		k, err := l.r.Read(bufs, sizes, from)
 		if err != nil {
@@ -288,15 +436,30 @@ func (l *Link) inbound() {
 			}
 			for p := 0; p < sizes[i]; p += seg {
 				d := bufs[i][p:min(p+seg, sizes[i])]
-				typ, pkt, err := l.codec.open(d)
+				if l.pre != 0 {
+					var ok bool
+					if d, ok = dnsPayload(d); !ok {
+						l.BadDatagrams.Add(1)
+						continue
+					}
+				}
+				typ, pkt, seq, err := l.codec.openSeq(d)
 				if err != nil {
 					l.BadDatagrams.Add(1)
 					continue
 				}
 				peer = from[i]
+				if typ == typeParity {
+					if l.vnet {
+						gro.Flush(write) // what came before goes first
+					}
+					l.fecr.parity(pkt, deliver)
+					continue
+				}
 				if typ != typeData || len(pkt) == 0 {
 					continue
 				}
+				l.fecr.data(seq, pkt)
 				if l.vnet {
 					gro.Add(d[off-offload.HdrLen : off+len(pkt)])
 				} else {
@@ -307,6 +470,10 @@ func (l *Link) inbound() {
 		if l.vnet {
 			gro.Flush(write)
 		}
+		if l.pre != 0 && peer.IsValid() {
+			// DNS queries come from a port of their own; ours go to port 53.
+			peer = netip.AddrPortFrom(peer.Addr(), l.cfg.Remote.Port())
+		}
 		if p := l.peer.Load(); peer.IsValid() && *p != peer {
 			l.peer.Store(&peer)
 		}
@@ -316,7 +483,7 @@ func (l *Link) inbound() {
 // keepalive keeps NAT mappings open and lets the far end learn our address.
 func (l *Link) keepalive() {
 	defer l.wg.Done()
-	buf := make([]byte, l.codec.room(0))
+	buf := make([]byte, l.pre+l.codec.room(0))
 	l.send(typeKeepalive, nil, buf)
 	t := time.NewTicker(l.cfg.Keepalive / 2)
 	defer t.Stop()

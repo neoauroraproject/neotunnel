@@ -84,6 +84,16 @@ var kinds = []KindInfo{
 // IP 20 + UDP 8 + nonce 24 + tag 16 + header 14.
 const ObfsOverhead = 82
 
+// NeoObfs' DNS carrier: its value of Tunnel.Carrier, its default port and
+// what it adds to each packet (obfs.DNSOverhead); and what FEC parities
+// need beyond a packet (obfs.FECOverhead), which the MTU leaves room for.
+const (
+	CarrierDNS         = "dns"
+	DNSPort            = 53
+	DNSCarrierOverhead = 45
+	FECOverhead        = 45
+)
+
 // TCPOverhead is the TCP transport's cost per packet over IPv4: IP 20 +
 // TCP 32 (with timestamps) + length 2, shared by the packets of a segment;
 // TCPTagOverhead is added with a cipher.

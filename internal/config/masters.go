@@ -373,7 +373,7 @@ func (s *State) PeerClash(t Tunnel) (nets, port, vni bool) {
 			nets = nets || a.Overlaps(b)
 		}
 	}
-	return nets, c.port != "" && keys[c.port], c.vni != "" && keys[c.vni]
+	return nets, c.port != "" && Taken(keys, t, c.port), c.vni != "" && keys[c.vni]
 }
 
 // PeerTakes reports whether a peer at either end of t says port (TCP when
@@ -384,7 +384,7 @@ func (s *State) PeerTakes(t Tunnel, port uint16, tcp bool) bool {
 	if tcp {
 		proto = "tcp"
 	}
-	return keys[fmt.Sprintf("%s/%d", proto, port)]
+	return Taken(keys, t, PortKey(proto, port))
 }
 
 // NewVNI gives a VXLAN or GENEVE tunnel another id when its far server

@@ -31,7 +31,7 @@ func tunnelPortKey(t config.Tunnel) string {
 // taken, and there is a free one to go to: with every port forwarded it
 // stays where it is rather than move again on every check.
 func portMoves(s *config.State, t config.Tunnel, peer string, taken map[string]bool) bool {
-	return taken[tunnelPortKey(t)] && FreePort(s, t.Kind, peer) != t.Port
+	return config.Taken(taken, t, tunnelPortKey(t)) && FreePort(s, t.Kind, peer) != t.Port
 }
 
 // takenPorts are the ports a tunnel between this node and peer ("" = a
@@ -53,17 +53,21 @@ func takenPorts(s *config.State, peer string) map[string]bool {
 
 // portTaken explains why proto/port can't be a tunnel's port toward peer
 // (nil = it can).
-func portTaken(s *config.State, proto string, port uint16, peer string) error {
+func portTaken(s *config.State, proto string, port uint16, peer string, dns bool) error {
 	k := config.PortKey(proto, port)
+	t := config.Tunnel{Sides: [2]config.Side{{Node: peer}}}
+	if dns {
+		t.Carrier = config.CarrierDNS
+	}
 	if s.ForwardPorts(s.Self)[k] || (peer != "" && s.ForwardPorts(peer)[k]) {
 		return fmt.Errorf("%s port %d is used by a forward (its clients come in on it); choose another port for the tunnel", proto, port)
 	}
 	for _, l := range s.OtherListeners() {
-		if l == k {
+		if l == k || (!dns && l == k+config.LoopbackSuffix) {
 			return fmt.Errorf("another program on this server (X-UI, a web server...) listens on %s port %d; choose another port for the tunnel", proto, port)
 		}
 	}
-	if peer != "" && s.PeerTakes(config.Tunnel{Sides: [2]config.Side{{Node: peer}}}, port, proto == "tcp") {
+	if peer != "" && s.PeerTakes(t, port, proto == "tcp") {
 		return fmt.Errorf("%s port %d is taken on %s; choose another port for the tunnel", proto, port, peer)
 	}
 	return nil

@@ -79,6 +79,13 @@ func (t *tui) width() int {
 	return 80
 }
 
+func (t *tui) height() int {
+	if _, h, err := term.GetSize(t.fd); err == nil && h > 5 {
+		return h
+	}
+	return 24
+}
+
 // clearScreen keeps the scrollback, so earlier output (like the panel
 // password from the installer) can still be scrolled to.
 func clearScreen() string { return "\x1b[H\x1b[2J" }
@@ -91,7 +98,12 @@ const (
 	keyDown
 	keyEnter
 	keyRight
-	keyBack  // ←, Esc, Backspace
+	keyLeft // ←: back in a menu, ignored while typing
+	keyHome
+	keyEnd
+	keyPgUp
+	keyPgDn
+	keyBack  // Esc
 	keyQuit  // Ctrl+C
 	keyRune  // printable
 	keyErase // Backspace inside an input
@@ -125,8 +137,14 @@ func (t *tui) readKey() (key, rune) {
 			return keyNone, 0
 		}
 		b3, _ := t.r.ReadByte()
-		// Swallow the rest of longer sequences (e.g. "\x1b[3~").
+		// Longer sequences: "\x1b[5~" (PgUp), "\x1b[1;5A" (Ctrl+↑)...
+		num, first := 0, true // the first parameter
 		for b3 >= '0' && b3 <= '9' || b3 == ';' {
+			if b3 == ';' {
+				first = false
+			} else if first {
+				num = num*10 + int(b3-'0')
+			}
 			b3, _ = t.r.ReadByte()
 		}
 		switch b3 {
@@ -137,7 +155,22 @@ func (t *tui) readKey() (key, rune) {
 		case 'C':
 			return keyRight, 0
 		case 'D':
-			return keyBack, 0
+			return keyLeft, 0
+		case 'H':
+			return keyHome, 0
+		case 'F':
+			return keyEnd, 0
+		case '~':
+			switch num {
+			case 1, 7:
+				return keyHome, 0
+			case 4, 8:
+				return keyEnd, 0
+			case 5:
+				return keyPgUp, 0
+			case 6:
+				return keyPgDn, 0
+			}
 		}
 		return keyNone, 0
 	}
@@ -158,36 +191,117 @@ type item struct {
 	off   bool // shown dimmed, not selectable
 }
 
-// choose shows a menu and returns the chosen index, or -1 to go back.
-// Digits 1-9 pick an item directly; 0 or q goes back.
+// step moves sel by dir to the next selectable item, wrapping around the
+// ends; sel stays where it is when nothing else can be selected.
+func step(items []item, sel, dir int) int {
+	n := len(items)
+	for i := 1; i <= n; i++ {
+		j := ((sel+dir*i)%n + n) % n
+		if !items[j].off {
+			return j
+		}
+	}
+	return sel
+}
+
+// jump moves sel by n items (PgUp/PgDn), stopping at the ends, to the
+// nearest selectable item.
+func jump(items []item, sel, n int) int {
+	j := min(max(sel+n, 0), len(items)-1)
+	dir := 1
+	if n < 0 {
+		dir = -1
+	}
+	for _, d := range []int{dir, -dir} {
+		for k := j; k >= 0 && k < len(items); k += d {
+			if !items[k].off {
+				return k
+			}
+		}
+	}
+	return sel
+}
+
+// chooseBelow is the lines choose draws under the items: a blank line
+// and the key help.
+const chooseBelow = 2
+
+// choose shows a menu and returns the chosen index, -1 to go back or -2
+// for ctrl+c. ↑↓ (and k/j) move and wrap around, PgUp/PgDn/Home/End
+// jump, digits pick an item (two digits when there are ten or more), and
+// 0, q, ← or Esc go back. A list taller than the terminal scrolls; the
+// header is left out first when there is no room for it.
 func (t *tui) choose(header, title string, items []item, sel int) int {
 	t.rawMode()
 	t.write("\x1b[?25l")
 	defer t.write("\x1b[?25h")
+	if len(items) == 0 {
+		t.write(clearScreen() + header + "\n " + bold(title) + "\n\n   " + dim("nothing here") + "\n\n " + dim("any key to go back") + "\n")
+		if k, _ := t.readKey(); k == keyQuit {
+			return -2
+		}
+		return -1
+	}
 	if sel < 0 || sel >= len(items) {
 		sel = 0
 	}
-	for items[sel].off && sel < len(items)-1 {
-		sel++
+	if items[sel].off {
+		sel = step(items, sel, 1)
 	}
 	labelW := 0
 	for _, it := range items {
 		labelW = max(labelW, utf8.RuneCountInString(it.label))
 	}
+	numbered := len(items) >= 10 // then every item gets a number
+	top := 0                     // first item shown when the list scrolls
 	for {
+		h, w := t.height(), t.width()
+		head := header
+		above := strings.Count(head, "\n") + 3 // "\n title\n\n"
+		if above+len(items)+chooseBelow >= h {
+			// No room for the status header: keep its first two lines
+			// (the blank line and the product line).
+			if ls := strings.SplitAfter(header, "\n"); len(ls) > 2 {
+				head = ls[0] + ls[1] + "\n"
+			}
+			above = strings.Count(head, "\n") + 3
+		}
+		rows := len(items)
+		scroll := above+rows+chooseBelow >= h
+		if scroll {
+			rows = max(3, h-above-chooseBelow-1-2) // two lines for "↑ more" and "↓ more"
+			if sel < top {
+				top = sel
+			}
+			if sel >= top+rows {
+				top = sel - rows + 1
+			}
+			top = min(max(top, 0), len(items)-rows)
+		} else {
+			top = 0
+		}
+
 		var b strings.Builder
 		b.WriteString(clearScreen())
-		b.WriteString(header)
+		b.WriteString(head)
 		b.WriteString("\n " + bold(title) + "\n\n")
-		for i, it := range items {
+		if scroll {
+			if top > 0 {
+				b.WriteString("   " + dim(fmt.Sprintf("↑ %d more", top)) + "\n")
+			} else {
+				b.WriteString("\n")
+			}
+		}
+		for i := top; i < top+rows; i++ {
+			it := items[i]
 			num := "   "
-			if i < 9 {
+			if numbered || i < 9 {
 				num = fmt.Sprintf("%2d ", i+1)
 			}
 			label := it.label + strings.Repeat(" ", labelW-utf8.RuneCountInString(it.label))
 			hint := ""
-			if it.hint != "" && t.width() > labelW+20 {
-				hint = "  " + truncate(it.hint, t.width()-labelW-14)
+			if it.hint != "" && w > labelW+20 {
+				hint = "  " + truncate(it.hint, w-labelW-14)
 			}
 			switch {
 			case it.off:
@@ -198,30 +312,35 @@ func (t *tui) choose(header, title string, items []item, sel int) int {
 				b.WriteString("   " + dim(num) + label + dim(hint) + "\n")
 			}
 		}
+		if scroll {
+			if rest := len(items) - top - rows; rest > 0 {
+				b.WriteString("   " + dim(fmt.Sprintf("↓ %d more", rest)) + "\n")
+			} else {
+				b.WriteString("\n")
+			}
+		}
 		b.WriteString("\n " + dim("↑↓ move   enter select   ← / esc back   ctrl+c quit") + "\n")
 		t.write(b.String())
 
 		k, r := t.readKey()
 		switch k {
 		case keyUp:
-			for i := sel - 1; i >= 0; i-- {
-				if !items[i].off {
-					sel = i
-					break
-				}
-			}
+			sel = step(items, sel, -1)
 		case keyDown:
-			for i := sel + 1; i < len(items); i++ {
-				if !items[i].off {
-					sel = i
-					break
-				}
-			}
+			sel = step(items, sel, 1)
+		case keyPgUp:
+			sel = jump(items, sel, -max(1, rows-1))
+		case keyPgDn:
+			sel = jump(items, sel, max(1, rows-1))
+		case keyHome:
+			sel = jump(items, 0, 0)
+		case keyEnd:
+			sel = jump(items, len(items)-1, 0)
 		case keyEnter, keyRight:
 			if !items[sel].off {
 				return sel
 			}
-		case keyBack, keyErase:
+		case keyBack, keyLeft, keyErase:
 			return -1
 		case keyQuit:
 			return -2
@@ -230,17 +349,25 @@ func (t *tui) choose(header, title string, items []item, sel int) int {
 			case r == 'q' || r == '0':
 				return -1
 			case r >= '1' && r <= '9':
-				if i := int(r - '1'); i < len(items) && !items[i].off {
+				n := int(r - '0')
+				// With ten or more items a digit that can start a two-digit
+				// number waits briefly for the second digit.
+				if n*10 <= len(items) && (t.r.Buffered() > 0 || inputWithin(t.fd, 700*time.Millisecond)) {
+					if b2, err := t.r.ReadByte(); err == nil {
+						if b2 >= '0' && b2 <= '9' {
+							n = n*10 + int(b2-'0')
+						} else {
+							t.r.UnreadByte()
+						}
+					}
+				}
+				if i := n - 1; i < len(items) && !items[i].off {
 					return i
 				}
 			case r == 'k':
-				if sel > 0 && !items[sel-1].off {
-					sel--
-				}
+				sel = step(items, sel, -1)
 			case r == 'j':
-				if sel < len(items)-1 && !items[sel+1].off {
-					sel++
-				}
+				sel = step(items, sel, 1)
 			}
 		}
 	}

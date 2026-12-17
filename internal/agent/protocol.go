@@ -24,6 +24,7 @@ type RegisterRequest struct {
 	// What the peer's version can do, as its Status says (older versions
 	// leave these out): known from pairing on, not a minute later.
 	ObfsAES        bool `json:"obfs_aes,omitempty"`
+	ObfsCarrier    bool `json:"obfs_carrier,omitempty"`
 	StreamTunnels  bool `json:"stream_tunnels,omitempty"`
 	StreamTests    bool `json:"stream_tests,omitempty"`
 	StreamFallback bool `json:"stream_fallback,omitempty"`
@@ -77,6 +78,9 @@ type Status struct {
 	AESNI *bool `json:"aes_ni,omitempty"`
 	// ObfsAES: this version can run NeoObfs on AES-128-GCM.
 	ObfsAES bool `json:"obfs_aes,omitempty"`
+	// ObfsCarrier: this version runs NeoObfs as DNS queries and rebuilds
+	// lost packets from FEC parities.
+	ObfsCarrier bool `json:"obfs_carrier,omitempty"`
 	// StreamTunnels: this version runs connection tunnels and relay ports.
 	StreamTunnels bool `json:"stream_tunnels,omitempty"`
 	// StreamTests: this version takes speed tests over connection tunnels

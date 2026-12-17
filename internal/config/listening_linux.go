@@ -40,7 +40,7 @@ func listening() []string {
 			if fs[9] == "0" || own[fs[9]] {
 				continue
 			}
-			_, hexPort, ok := strings.Cut(fs[1], ":")
+			hexAddr, hexPort, ok := strings.Cut(fs[1], ":")
 			if !ok {
 				continue
 			}
@@ -49,6 +49,9 @@ func listening() []string {
 				continue
 			}
 			k := PortKey(f.proto, uint16(p))
+			if loopback(hexAddr) {
+				k += LoopbackSuffix
+			}
 			if !seen[k] {
 				seen[k] = true
 				out = append(out, k)
@@ -57,6 +60,18 @@ func listening() []string {
 		fh.Close()
 	}
 	return out
+}
+
+// loopback reports whether a /proc/net address (hex, in host order by
+// 32-bit word) is 127.0.0.0/8 or ::1.
+func loopback(hex string) bool {
+	switch len(hex) {
+	case 8:
+		return strings.HasSuffix(hex, "7F") // little-endian: the first byte comes last
+	case 32:
+		return hex == "00000000000000000000000001000000"
+	}
+	return false
 }
 
 // ownSockets are the inodes of this process's sockets.

@@ -282,6 +282,9 @@ type Peer struct {
 	AESNI *bool `json:"aes_ni,omitempty"`
 	// ObfsAES: the peer's version can run NeoObfs on AES-128-GCM.
 	ObfsAES bool `json:"obfs_aes,omitempty"`
+	// ObfsCarrier: the peer's version runs NeoObfs as DNS queries and
+	// rebuilds lost packets from FEC parities.
+	ObfsCarrier bool `json:"obfs_carrier,omitempty"`
 	// StreamTunnels: the peer's version runs connection tunnels and takes
 	// relay connections on each tunnel's own ports (RelayPorts).
 	StreamTunnels bool `json:"stream_tunnels,omitempty"`
@@ -379,6 +382,12 @@ type Tunnel struct {
 	// Padding adds up to this many random bytes to NeoObfs packets so their
 	// sizes don't reveal the traffic inside.
 	Padding int `json:"padding,omitempty"`
+	// Carrier is how a NeoObfs tunnel's packets travel: "" plain UDP,
+	// CarrierDNS as DNS queries to the tunnel's port (53) on the far end.
+	Carrier string `json:"carrier,omitempty"`
+	// FEC makes a NeoObfs tunnel follow every K packets it sends with M
+	// parity packets ("K:M"; "" = off), for paths that lose packets.
+	FEC string `json:"fec,omitempty"`
 	// Keepalive in seconds for WireGuard and NeoObfs (0 = 25, -1 = off).
 	Keepalive int `json:"keepalive,omitempty"`
 	// PeerKey is a WireGuard far end's public key when it doesn't run

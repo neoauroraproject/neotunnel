@@ -14,6 +14,7 @@ import (
 	"neotunnel/internal/events"
 	"neotunnel/internal/forward"
 	"neotunnel/internal/instance"
+	"neotunnel/internal/obfs"
 )
 
 // Mode is a ready-made tunnel stack. The last kind carries the traffic.
@@ -96,6 +97,26 @@ type Settings struct {
 	Reverse bool   `json:"reverse,omitempty"`
 	SNI     string `json:"sni,omitempty"`
 	Conns   int    `json:"conns,omitempty"`
+	// NeoObfs: Carrier "dns" sends its packets as DNS queries to port 53
+	// ("" = plain UDP), and FEC "K:M" follows every K packets with M parity
+	// packets ("" = off).
+	Carrier string `json:"carrier,omitempty"`
+	FEC     string `json:"fec,omitempty"`
+}
+
+// obfsExtras checks a NeoObfs tunnel's carrier and FEC against its kind and
+// the far server's version.
+func obfsExtras(st *config.State, kind config.Kind, peer string, s Settings) error {
+	if s.Carrier == "" && s.FEC == "" {
+		return nil
+	}
+	if kind != config.KindObfs {
+		return fmt.Errorf("the DNS carrier and FEC are NeoObfs options; choose NeoObfs (or protection \"Obfuscate\")")
+	}
+	if p, ok := st.Peer(peer); ok && p.Paired() && !p.ObfsCarrier {
+		return fmt.Errorf("%s runs an older NeoTunnel without the DNS carrier and FEC; update it first", peer)
+	}
+	return nil
 }
 
 // pmtuFlags are the path MTU discovery flags a tunnel of kind k keeps: kinds
@@ -108,6 +129,18 @@ func pmtuFlags(k config.Kind, noDF, ignoreDF bool) (bool, bool, error) {
 		return false, false, nil
 	}
 	return noDF, ignoreDF, nil
+}
+
+// normalize spells the defaults the way they are stored.
+func (s *Settings) normalize() {
+	s.Carrier = strings.ToLower(strings.TrimSpace(s.Carrier))
+	if s.Carrier == "udp" {
+		s.Carrier = ""
+	}
+	s.FEC = strings.TrimSpace(s.FEC)
+	if s.FEC == "off" || s.FEC == "0" {
+		s.FEC = ""
+	}
 }
 
 func (s Settings) validate() error {
@@ -147,6 +180,12 @@ func (s Settings) validate() error {
 		if b, err := base64.StdEncoding.DecodeString(s.PeerKey); err != nil || len(b) != 32 {
 			return fmt.Errorf("peer key must be a WireGuard public key (base64, 32 bytes)")
 		}
+	}
+	if s.Carrier != "" && s.Carrier != config.CarrierDNS {
+		return fmt.Errorf("carrier must be udp (empty) or dns")
+	}
+	if _, _, err := obfs.ParseFEC(s.FEC); err != nil {
+		return err
 	}
 	return nil
 }
@@ -190,6 +229,7 @@ type TunnelRequest struct {
 
 // CreateTunnel builds the mode's stack (carrier first) and its forward.
 func CreateTunnel(req TunnelRequest) (config.Tunnel, Change, error) {
+	req.Settings.normalize()
 	if m, err := LookupMode(req.Mode); err == nil && m.Stream && req.ForwardMode != config.ForwardSocks {
 		// A connection tunnel has no inner address: its forwards are relays.
 		req.ForwardMode, req.Proto = config.ForwardRelay, "tcp"
@@ -375,7 +415,13 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 		return "", nil, fmt.Errorf("name %q is too long for a stacked tunnel (max 8 characters)", name)
 	}
 	bottomKind, _ := config.LookupKind(kinds[0])
+	if err := obfsExtras(st, kinds[0], req.Peer, req.Settings); err != nil {
+		return "", nil, err
+	}
 	port := req.Port
+	if port == 0 && req.Carrier == config.CarrierDNS {
+		port = config.DNSPort
+	}
 	if port == 0 && (bottomKind.UDP || bottomKind.TCP) && bottomKind.Kind != config.KindVXLAN && bottomKind.Kind != config.KindGENEVE {
 		port = FreePort(st, bottomKind.Kind, req.Peer)
 	}
@@ -413,6 +459,7 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 		}
 		if i == 0 {
 			t.MTUProbe, t.TTL, t.Keepalive, t.Padding, t.PeerKey = req.MTUProbe, req.TTL, req.Keepalive, req.Padding, req.PeerKey
+			t.Carrier, t.FEC = req.Carrier, req.FEC
 			t.DSCP = req.DSCP
 			if t.NoDF, t.IgnoreDF, err = pmtuFlags(k, req.NoDF, req.IgnoreDF); err != nil {
 				return "", nil, err
@@ -459,6 +506,7 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 // packets on the bottom one. Port changes the bottom tunnel's UDP port
 // (0 keeps it).
 func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
+	set.normalize()
 	if err := set.validate(); err != nil {
 		return Change{}, err
 	}
@@ -483,6 +531,14 @@ func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
 		bottom, _ = st.Tunnel(stack[1])
 	}
 	bk, _ := config.LookupKind(bottom.Kind)
+	if set.Carrier != bottom.Carrier || set.FEC != bottom.FEC {
+		if err := obfsExtras(st, bottom.Kind, bottom.Sides[1].Node, set); err != nil {
+			return Change{}, err
+		}
+	}
+	if port == 0 && set.Carrier == config.CarrierDNS && bottom.Carrier != config.CarrierDNS {
+		port = config.DNSPort // DNS goes to port 53
+	}
 	if auto && bk.Encrypted && !bottom.AutoLayer {
 		auto = false
 		set.Encrypt = ""
@@ -520,7 +576,7 @@ func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
 			return Change{}, err
 		}
 		me, _ := bottom.SideOf(st.Self)
-		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[bk.TCP], port, bottom.Sides[1-me].Node); err != nil {
+		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[bk.TCP], port, bottom.Sides[1-me].Node, set.Carrier == config.CarrierDNS); err != nil {
 			return Change{}, err
 		}
 	}
@@ -549,6 +605,9 @@ func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
 		}
 		b.DSCP = set.DSCP
 		b.Keepalive, b.Padding = set.Keepalive, set.Padding
+		if b.Kind == config.KindObfs {
+			b.Carrier, b.FEC = set.Carrier, set.FEC
+		}
 		if b.Kind == config.KindWireGuard {
 			b.PeerKey = set.PeerKey
 		}
@@ -594,7 +653,7 @@ func SettingsOf(st *config.State, name string) (Settings, uint16) {
 	top, b := find(name), find(stack[0])
 	s := Settings{MTU: top.MTU, MTUProbe: b.MTUProbe, TTL: b.TTL, NoDF: b.NoDF, IgnoreDF: b.IgnoreDF, DSCP: b.DSCP, Encrypt: b.Encrypt,
 		Padding: b.Padding, Keepalive: b.Keepalive, PeerKey: b.PeerKey, TunnelID: top.TunnelID, Profile: top.Profile, Lanes: top.Lanes,
-		Reverse: top.Reverse, SNI: top.SNI, Conns: top.Conns}
+		Reverse: top.Reverse, SNI: top.SNI, Conns: top.Conns, Carrier: b.Carrier, FEC: b.FEC}
 	if top.AutoEncrypt {
 		s.Encrypt = config.EncryptAuto
 	}
@@ -654,6 +713,7 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 	if err != nil {
 		return config.Tunnel{}, err
 	}
+	o.Settings.normalize()
 	if err := o.Settings.validate(); err != nil {
 		return config.Tunnel{}, err
 	}
@@ -673,6 +733,10 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 	}
 	if kind == config.KindObfs {
 		t.ObfsAES = obfsAES(st, o.Peer)
+		t.Carrier, t.FEC = o.Carrier, o.FEC
+	}
+	if err := obfsExtras(st, kind, o.Peer, o.Settings); err != nil {
+		return t, err
 	}
 	if ki.Encrypted {
 		t.Encrypt = ""
@@ -689,11 +753,14 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 		if err := portAvailable(st, o.Port, ""); err != nil {
 			return t, err
 		}
-		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[ki.TCP], o.Port, o.Peer); err != nil {
+		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[ki.TCP], o.Port, o.Peer, t.Carrier == config.CarrierDNS); err != nil {
 			return t, err
 		}
 	} else if (ki.UDP || ki.TCP) && kind != config.KindVXLAN && kind != config.KindGENEVE && o.Over == "" {
 		t.Port = FreePort(st, kind, o.Peer)
+		if t.Carrier == config.CarrierDNS && portAvailable(st, config.DNSPort, "") == nil {
+			t.Port = config.DNSPort // DNS goes to port 53
+		}
 	}
 	self := config.Side{Node: st.Self, Endpoint: st.Address}
 	switch {
@@ -849,7 +916,7 @@ func FreePort(st *config.State, kind config.Kind, peer string) uint16 {
 	// either end (see takenPorts).
 	taken := takenPorts(st, peer)
 	for p := start; p < 65000; p++ {
-		if portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) && !taken[config.PortKey(proto, p)] {
+		if portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) && !config.Taken(taken, to, config.PortKey(proto, p)) {
 			return p
 		}
 	}

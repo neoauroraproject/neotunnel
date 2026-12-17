@@ -18,6 +18,18 @@ func PortKey(proto string, port uint16) string {
 	return fmt.Sprintf("%s/%d", proto, port)
 }
 
+// LoopbackSuffix marks a listener bound to a loopback address only
+// ("udp/53@lo", e.g. systemd-resolved on 127.0.0.53): it keeps a tunnel
+// that listens on every address off its port, but not NeoObfs' DNS carrier,
+// which listens on the server's own address (see Taken).
+const LoopbackSuffix = "@lo"
+
+// Taken reports whether keys hold proto/port for t: a listener on a
+// loopback address counts unless t is a DNS carrier.
+func Taken(keys map[string]bool, t Tunnel, k string) bool {
+	return keys[k] || (t.Carrier != CarrierDNS && keys[k+LoopbackSuffix])
+}
+
 // ForwardPorts lists the ports ("udp/2053") clients of forwards reach on
 // node: the ports forwarded there, and the ports forwards from the other end
 // of a tunnel deliver to there (the service behind them, X-UI's inbound,

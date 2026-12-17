@@ -21,6 +21,13 @@
 # Re-running it upgrades NeoTunnel and keeps the configuration and password.
 set -euo pipefail
 
+# "curl ... | sudo bash" under sudo-rs (Ubuntu 25.10 and later) runs us on a
+# terminal whose foreground we are not, so the first change to the terminal
+# (stty, and the menu's raw mode at the end) stopped the install with
+# SIGTTOU right after the banner. Ignored, the change just happens; the
+# ignore is inherited by everything started from here, the menu included.
+trap '' TTOU
+
 REPO="neoauroraproject/neotunnel"
 PANEL=1 PORT="" VERSION="latest" BINARY="" BOOST=1 MENU=1
 INSTANCE="${NEOTUNNEL_INSTANCE:-}" IFPREFIX=""
@@ -268,7 +275,7 @@ def row(s, style=""):
     pad = " " * max(0, inner - w(s))
     text = (pad + s) if rtl else (s + pad)
     return f"  {D}│{Z} {style}{text}{Z} {D}│{Z}"
-tag = badge or ("آگهی" if rtl else "Sponsored")
+tag = badge or "Sponsored"
 head = f" {tag} "
 top = f"  {D}╭─{Z}{A}{head}{Z}{D}" + "─" * max(1, W - 3 - w(head)) + f"╮{Z}"
 lines = [top, row("")]

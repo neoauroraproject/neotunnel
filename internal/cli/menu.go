@@ -18,6 +18,7 @@ import (
 	"neotunnel/internal/instance"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/neoexit"
+	"neotunnel/internal/obfs"
 	"neotunnel/internal/service"
 	"neotunnel/internal/setuplink"
 	"neotunnel/internal/sysctl"
@@ -41,6 +42,8 @@ var modeHints = map[string]string{
 	"tcp":       "packets over TCP: a last resort when UDP and GRE/SIT are blocked",
 	"l2tpv3":    "layer 2 pseudowire over IP or UDP, MikroTik compatible",
 	"eoip":      "MikroTik EoIP / EoIPv6: layer 2 over GRE, IPv6 or UDP",
+	"tcpmux":    "connection tunnel: forwarded ports over one TCP connection",
+	"tlsmux":    "connection tunnel: the same inside TLS that looks like a browser",
 }
 
 type session struct {
@@ -378,10 +381,13 @@ func (s *session) createTunnel(peer string) {
 			{"None", "plain tunnel, the fastest", false},
 			{"Encrypt (IPsec)", "AES-GCM in the kernel, keys from the tunnel secret", false},
 			{"Obfuscate (NeoObfs)", "encrypted UDP that looks like random noise; needs a port", false},
+			{"Obfuscate as DNS", "NeoObfs packets sent as DNS queries to port 53, for paths that cut other flows", false},
 		}
+		dnsAt := 3
 		if mode.TCP {
 			// The TCP transport seals its own frames; NeoObfs is UDP.
 			choices = choices[:2]
+			dnsAt = -3
 			choices[1] = item{"Encrypt", "AES-GCM on the TCP stream, keys from the tunnel secret", false}
 			def = min(def, 1)
 		}
@@ -418,6 +424,9 @@ func (s *session) createTunnel(peer string) {
 		case 2:
 			req.Obfs, req.Padding = true, d.Padding
 			done = append(done, "protection   NeoObfs")
+		case dnsAt:
+			req.Obfs, req.Padding, req.Carrier = true, d.Padding, config.CarrierDNS
+			done = append(done, "protection   NeoObfs as DNS")
 		default:
 			done = append(done, "protection   none")
 		}
@@ -463,6 +472,8 @@ func (s *session) createTunnel(peer string) {
 	s.wizardScreen(4, done)
 	portQ := "UDP port for the tunnel (empty = native protocol, fastest)"
 	switch {
+	case req.Carrier == config.CarrierDNS:
+		portQ = "UDP port the DNS queries go to (empty = 53)"
 	case req.Obfs:
 		portQ = "UDP port for NeoObfs (empty = a free port)"
 	case req.WireGuard:
@@ -680,6 +691,97 @@ func stackPort(st *config.State, t config.Tunnel) uint16 {
 	return 0
 }
 
+// obfsOptions changes how a NeoObfs tunnel's packets travel (UDP or DNS)
+// and its FEC.
+func (s *session) obfsOptions(name string) {
+	sel := 0
+	for {
+		st, err := loadNode()
+		if err != nil {
+			return
+		}
+		set, port := manage.SettingsOf(st, name)
+		carrier, fec := "UDP", "off"
+		if set.Carrier == config.CarrierDNS {
+			carrier = "DNS queries"
+		}
+		if set.FEC != "" {
+			fec = set.FEC + " (data:parity)"
+		}
+		sel = s.choose("NeoObfs · "+name, []item{
+			{"Carrier", carrier, false},
+			{"FEC", fec, false},
+		}, sel)
+		if sel < 0 || s.quit {
+			return
+		}
+		next, nport := set, uint16(0)
+		switch sel {
+		case 0:
+			c := s.choose("Carrier of "+name, []item{
+				{"UDP", "plain NeoObfs datagrams, the fastest", false},
+				{"DNS queries", "each packet a DNS query to port 53: for paths that cut other UDP and TCP flows after a few packets", false},
+			}, map[bool]int{false: 0, true: 1}[set.Carrier == config.CarrierDNS])
+			if c < 0 {
+				continue
+			}
+			next.Carrier = []string{"", config.CarrierDNS}[c]
+			if next.Carrier == set.Carrier {
+				continue
+			}
+			if next.Carrier == config.CarrierDNS && port != config.DNSPort {
+				nport = config.DNSPort
+			} else if next.Carrier == "" && port == config.DNSPort {
+				peer := ""
+				if b, ok := st.Tunnel(manage.Stack(st, name)[0]); ok && b != nil {
+					peer = b.Sides[1].Node
+				}
+				nport = manage.FreePort(st, config.KindObfs, peer)
+			}
+		case 1:
+			opts := []string{"", "10:3", "10:5", "5:5"}
+			cur := 0
+			for i, o := range opts {
+				if o == set.FEC {
+					cur = i
+				}
+			}
+			c := s.choose("FEC of "+name, []item{
+				{"Off", "no parity packets", false},
+				{"10:3", "+30% traffic: rebuilds up to 3 lost of each 10 (loss up to ~10%)", false},
+				{"10:5", "+50% traffic: up to 5 lost of each 10 (loss up to ~20%)", false},
+				{"5:5", "+100% traffic: up to 5 lost of each 5 (heavy loss)", false},
+				{"Other", "K:M of your own", false},
+			}, cur)
+			switch {
+			case c < 0:
+				continue
+			case c < len(opts):
+				next.FEC = opts[c]
+			default:
+				s.form("FEC of "+name, "   K data packets are followed by M parity packets; the far end rebuilds\n   up to M lost packets of each K. Costs M/K more traffic.")
+				v, ok := s.t.input("K:M", set.FEC, func(v string) error { _, _, err := obfs.ParseFEC(v); return err })
+				if !ok {
+					continue
+				}
+				next.FEC = v
+			}
+			if next.FEC == set.FEC {
+				continue
+			}
+		}
+		s.page("NeoObfs · "+name, func() error {
+			ch, err := manage.UpdateTunnel(name, next, nport)
+			if err != nil {
+				return err
+			}
+			printChange(ch)
+			success("%s updated", name)
+			return nil
+		})
+	}
+}
+
 func (s *session) tunnelActions(name string) {
 	sel := 0
 	for {
@@ -688,10 +790,47 @@ func (s *session) tunnelActions(name string) {
 			return
 		}
 		_, local := st.Tunnel(name)
+		// The port belongs to the bottom tunnel of a stack.
+		_, port := manage.SettingsOf(st, name)
+		bottom, _ := st.Tunnel(manage.Stack(st, name)[0])
+		portHint, canPort := "native protocol, no port", false
+		if bottom != nil {
+			if ki, err := config.LookupKind(bottom.Kind); err == nil && ki.CanUsePort() {
+				canPort = true
+				proto := "udp"
+				if ki.TCP {
+					proto = "tcp"
+				}
+				if port != 0 {
+					portHint = fmt.Sprintf("%s %d", proto, port)
+				}
+			}
+		}
+		obfsHint, isObfs := "for NeoObfs tunnels", bottom != nil && bottom.Kind == config.KindObfs
+		if isObfs {
+			obfsHint = "UDP"
+			if bottom.Carrier == config.CarrierDNS {
+				obfsHint = "DNS"
+			}
+			if bottom.FEC != "" {
+				obfsHint += " · FEC " + bottom.FEC
+			} else {
+				obfsHint += " · no FEC"
+			}
+		}
+		nfwd := 0
+		for _, f := range st.Forwards {
+			if f.Tunnel == name {
+				nfwd++
+			}
+		}
 		items := []item{
 			{"Details", "addresses, MTU, traffic, forwards", false},
 			{"Speed test", "ping, jitter, loss, download and upload", !local},
+			{"Port forwards", fmt.Sprintf("%d · change or remove the ports sent through it", nfwd), !local || nfwd == 0},
 			{"Forward ports through it", "", !local},
+			{"Change the tunnel's port", portHint, !local || !canPort},
+			{"NeoObfs: carrier and FEC", obfsHint, !local || !isObfs},
 			{"Remove", "on both servers", !local},
 		}
 		sel = s.choose("Tunnel "+name, items, sel)
@@ -704,8 +843,58 @@ func (s *session) tunnelActions(name string) {
 		case 1:
 			s.page("Speed test · "+name, func() error { return runTest(name, bench.DefaultOptions()) })
 		case 2:
-			s.addForward(name)
+			var fs []config.Forward
+			for _, f := range st.Forwards {
+				if f.Tunnel == name {
+					fs = append(fs, f)
+				}
+			}
+			items := make([]item, len(fs))
+			for i, f := range fs {
+				to := ""
+				if f.To != 0 {
+					to = fmt.Sprintf(" → port %d", f.To)
+				}
+				items[i] = item{f.Ports, f.Proto + to, false}
+			}
+			if c := s.choose("Port forwards through "+name, items, 0); c >= 0 {
+				s.forwardActions(fs[c].Tunnel, fs[c].Ports)
+			}
 		case 3:
+			s.addForward(name)
+		case 4:
+			s.form("Change the port of "+name, "   Both servers move to the new port; the tunnel is down for a moment.")
+			def := ""
+			if port != 0 {
+				def = strconv.Itoa(int(port))
+			}
+			v, ok := s.t.input("New port", def, func(v string) error {
+				if v == "" {
+					return fmt.Errorf("enter a port")
+				}
+				return validPort(v)
+			})
+			if !ok || v == def {
+				continue
+			}
+			n, _ := strconv.Atoi(v)
+			s.page("Tunnel "+name, func() error {
+				st, err := loadNode()
+				if err != nil {
+					return err
+				}
+				set, _ := manage.SettingsOf(st, name)
+				ch, err := manage.UpdateTunnel(name, set, uint16(n))
+				if err != nil {
+					return err
+				}
+				printChange(ch)
+				success("%s now runs on port %d", name, n)
+				return nil
+			})
+		case 5:
+			s.obfsOptions(name)
+		case 6:
 			if s.t.confirm("Remove tunnel "+bold(name)+" on both servers?", false) {
 				s.page("Removing "+name, func() error {
 					drop, ch, err := manage.RemoveTunnel(name)
@@ -920,7 +1109,107 @@ func (s *session) forwards() {
 				s.addForward(local[c].Name)
 			}
 		default:
-			f := st.Forwards[sel]
+			s.forwardActions(st.Forwards[sel].Tunnel, st.Forwards[sel].Ports)
+		}
+	}
+}
+
+// forwardRequest is a forward as it stands, for UpdateForward to change.
+func forwardRequest(f config.Forward) manage.ForwardRequest {
+	return manage.ForwardRequest{Tunnel: f.Tunnel, Ports: f.Ports, Proto: f.Proto, To: f.To, Mode: f.Mode,
+		ProxyVersion: f.ProxyVersion, Backups: f.Backups(), Best: f.Best, Public: f.Public,
+		Listen: f.Listen, Auth: f.Auth, WasTunnel: f.Tunnel, WasPorts: f.Ports}
+}
+
+// forwardActions changes or removes the forward of ports on tunnel.
+func (s *session) forwardActions(tunnel, ports string) {
+	sel := 0
+	for {
+		st, err := loadNode()
+		if err != nil {
+			return
+		}
+		var f *config.Forward
+		for i := range st.Forwards {
+			if st.Forwards[i].Tunnel == tunnel && st.Forwards[i].Ports == ports {
+				f = &st.Forwards[i]
+			}
+		}
+		if f == nil {
+			return
+		}
+		// Forwards a main server keeps here for itself aren't changed here.
+		mine := (f.Node == "" || st.IsSelf(f.Node)) && !f.Fetch
+		to := "same port"
+		if f.To != 0 {
+			to = fmt.Sprintf("port %d", f.To)
+		}
+		mode := f.Mode
+		if mode == "" {
+			mode = config.ForwardNAT
+		}
+		items := []item{
+			{"Ports of this server", f.Ports, !mine},
+			{"Target port on the other side", to, !mine},
+			{"Protocol", f.Proto, !mine},
+			{"Tunnel", f.Tunnel, !mine},
+			{"Remove", "", !mine},
+		}
+		sel = s.choose(fmt.Sprintf("Forward %s · %s via %s · %s", f.Ports, f.Proto, f.Tunnel, mode), items, sel)
+		if s.quit {
+			return
+		}
+		r := forwardRequest(*f)
+		switch sel {
+		case 0:
+			s.form("Forward "+f.Ports, "")
+			v, ok := s.t.input("Ports of this server (e.g. 443,2053-2083)", f.Ports, func(v string) error {
+				_, err := forward.ParsePorts(v)
+				return err
+			})
+			if !ok || v == f.Ports {
+				continue
+			}
+			r.Ports = v
+		case 1:
+			s.form("Forward "+f.Ports, "")
+			def := ""
+			if f.To != 0 {
+				def = strconv.Itoa(int(f.To))
+			}
+			v, ok := s.t.input("Target port on the other side (0 = same port)", def, func(v string) error {
+				if v == "0" {
+					return nil
+				}
+				return validPort(v)
+			})
+			if !ok {
+				continue
+			}
+			n, _ := strconv.Atoi(v)
+			r.To = uint16(n)
+		case 2:
+			p, ok := chooseProto(s, "Forward "+f.Ports+" · protocol")
+			if !ok {
+				continue
+			}
+			r.Proto = p
+		case 3:
+			local := localTunnels(st)
+			items := make([]item, len(local))
+			at := 0
+			for i, t := range local {
+				items[i] = tunnelItem(st, t)
+				if t.Name == f.Tunnel {
+					at = i
+				}
+			}
+			c := s.choose("Forward "+f.Ports+" · through which tunnel?", items, at)
+			if c < 0 || local[c].Name == f.Tunnel {
+				continue
+			}
+			r.Tunnel = local[c].Name
+		case 4:
 			if s.t.confirm("Remove the forward of "+bold(f.Ports)+" via "+f.Tunnel+"?", false) {
 				s.page("Removing forward", func() error {
 					ch, err := manage.RemoveForward(f.Tunnel, f.Ports)
@@ -931,7 +1220,25 @@ func (s *session) forwards() {
 					success("removed")
 					return nil
 				})
+				return
 			}
+			continue
+		default:
+			return
+		}
+		var failed bool
+		s.page("Forward "+r.Ports, func() error {
+			ch, err := manage.UpdateForward(r)
+			if err != nil {
+				failed = true
+				return err
+			}
+			printChange(ch)
+			success("forward %s (%s) via %s updated", r.Ports, r.Proto, r.Tunnel)
+			return nil
+		})
+		if !failed {
+			tunnel, ports = r.Tunnel, r.Ports
 		}
 	}
 }

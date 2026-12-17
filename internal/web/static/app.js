@@ -1867,6 +1867,8 @@
           <span class="help">${PROTO[kind] && (PROTO[kind].udp || PROTO[kind].tcp) || kind === "obfs" || kind === "wireguard" ? "پورتی که دو سر روی آن گوش می‌دهند." : "خالی = پروتکل خام (سریع‌ترین). با پورت، تانل داخل UDP می‌رود؛ وقتی مسیر پروتکل 41 یا 47 را می‌بندد."}</span></div>`}
         <div class="field"><label>TTL</label><input class="input ltr" type="number" min="1" max="255" data-bind="${path}.ttl" value="${st.ttl || ""}" placeholder="255"><span class="help">TTL بسته‌های بیرونی.</span></div>
         ${kind === "obfs" ? html`<div class="field"><label>Padding (بایت)</label><input class="input ltr" type="number" min="0" max="255" data-bind="${path}.padding" value="${st.padding || ""}" placeholder="0"><span class="help">تا این تعداد بایت تصادفی به هر بسته اضافه می‌شود تا اندازه‌ها چیزی را لو ندهند. هزینه‌اش همین مقدار از MTU است.</span></div>` : ""}
+        ${kind === "obfs" ? html`<div class="field"><label>حامل (Carrier)</label><select class="input" data-bind="${path}.carrier"><option value="" ${!st.carrier ? "selected" : ""}>UDP (سریع‌ترین)</option><option value="dns" ${st.carrier === "dns" ? "selected" : ""}>کوئری DNS به پورت ۵۳</option></select><span class="help">با DNS هر بسته یک کوئری DNS به پورت ۵۳ سرور مقابل است؛ برای مسیری که بقیه‌ی جریان‌های UDP و TCP را بعد از چند بسته قطع می‌کند. پورت تانل را ۵۳ بگذارید (خالی = ۵۳).</span></div>
+        <div class="field"><label>FEC (داده:توازن)</label><input class="input ltr" data-bind="${path}.fec" value="${st.fec || ""}" placeholder="خاموش، مثلاً 10:5"><span class="help">پس از هر K بسته M بسته‌ی توازن می‌فرستد تا طرف مقابل تا M بسته‌ی گم‌شده را بدون انتظار بسازد. برای مسیر پرافت؛ M/K ترافیک بیشتر.</span></div>` : ""}
         ${["obfs", "wireguard", "eoip"].includes(kind) ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="25"><span class="help">نگه‌داشتن مسیر NAT باز؛ ‎-1 یعنی خاموش.</span></div>` : ""}
         ${kind === "tcp" ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="15"><span class="help">اتصالی که سه برابر این مدت ساکت بماند قطع و دوباره برقرار می‌شود؛ ‎-1 یعنی فقط keepalive خود TCP.</span></div>` : ""}
         ${kind === "wireguard" ? html`<div class="field full"><label>کلید عمومی طرف مقابل</label><input class="input ltr" data-bind="${path}.peer_key" value="${st.peer_key || ""}" placeholder="اختیاری"><span class="help">فقط وقتی دستگاه مقابل کلید خودش را نگه می‌دارد. خالی بگذارید تا کلید میکروتیک هم از رمز تانل ساخته شود و در «دستورهای میکروتیک» بیاید؛ بین دو سرور NeoTunnel کلیدها خودکار ساخته می‌شوند.</span></div>` : ""}
@@ -1883,6 +1885,7 @@
     if (st.mtuMode === "manual") out.mtu = +st.mtu || 0;
     // Connection tunnels: who listens, the TLS server name, sessions.
     Object.assign(out, { reverse: !!st.reverse, sni: (st.sni || "").trim(), conns: +st.conns || 0 });
+    Object.assign(out, { carrier: st.carrier || "", fec: (st.fec || "").trim() });
     const id = st.tunnel_id ?? "";
     if (String(id).trim() !== "") {
       const n = Number(id);

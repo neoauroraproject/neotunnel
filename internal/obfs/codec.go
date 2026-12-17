@@ -120,9 +120,17 @@ func aesKeys(k []byte) (cipher.AEAD, cipher.Block, error) {
 // room is the buffer size seal needs for a packet of n bytes.
 func (c *codec) room(n int) int { return n + Overhead + c.padding }
 
+// next takes the sequence number of the next datagram, for sealSeq.
+func (c *codec) next() uint64 { return atomic.AddUint64(&c.seq, 1) }
+
 // seal writes the datagram for pkt into dst (len(dst) >= room(len(pkt)))
 // and returns it. Safe for concurrent use.
 func (c *codec) seal(dst []byte, typ byte, pkt []byte, ts uint32) []byte {
+	return c.sealSeq(dst, typ, pkt, ts, c.next())
+}
+
+// sealSeq is seal with a sequence number taken from next.
+func (c *codec) sealSeq(dst []byte, typ byte, pkt []byte, ts uint32, seq uint64) []byte {
 	pad := 0
 	if c.padding > 0 {
 		var b [1]byte
@@ -132,7 +140,6 @@ func (c *codec) seal(dst []byte, typ byte, pkt []byte, ts uint32) []byte {
 	nonce := dst[:nonceLen]
 	c.random(nonce)
 	plain := dst[nonceLen : nonceLen+headerLen+len(pkt)+pad]
-	seq := atomic.AddUint64(&c.seq, 1)
 	plain[0], plain[1] = typ, byte(pad)
 	binary.BigEndian.PutUint64(plain[2:], seq)
 	binary.BigEndian.PutUint32(plain[10:], ts)
@@ -153,8 +160,14 @@ func (c *codec) seal(dst []byte, typ byte, pkt []byte, ts uint32) []byte {
 // open authenticates and decrypts a datagram in place, returning its type
 // and the packet it carries. Not safe for concurrent use.
 func (c *codec) open(d []byte) (byte, []byte, error) {
+	typ, pkt, _, err := c.openSeq(d)
+	return typ, pkt, err
+}
+
+// openSeq is open that also returns the datagram's sequence number.
+func (c *codec) openSeq(d []byte) (byte, []byte, uint64, error) {
 	if len(d) < Overhead {
-		return 0, nil, errAuth
+		return 0, nil, 0, errAuth
 	}
 	nonce := d[:nonceLen]
 	var block [16]byte
@@ -164,23 +177,23 @@ func (c *codec) open(d []byte) (byte, []byte, error) {
 	}
 	plain, err := c.recv.Open(d[nonceLen:nonceLen], nonce, d[nonceLen:], nil)
 	if err != nil {
-		return 0, nil, errAuth
+		return 0, nil, 0, errAuth
 	}
 	typ, pad := plain[0], int(plain[1])
 	seq := binary.BigEndian.Uint64(plain[2:])
 	ts := int64(binary.BigEndian.Uint32(plain[10:]))
 	if len(plain) < headerLen+pad {
-		return 0, nil, errAuth
+		return 0, nil, 0, errAuth
 	}
 	if c.win.top == 0 {
 		if d := time.Duration(c.now().Unix()-ts) * time.Second; d > maxSkew || d < -maxSkew {
-			return 0, nil, errAuth
+			return 0, nil, 0, errAuth
 		}
 	}
 	if !c.win.accept(seq) {
-		return 0, nil, errAuth
+		return 0, nil, 0, errAuth
 	}
-	return typ, plain[headerLen : len(plain)-pad], nil
+	return typ, plain[headerLen : len(plain)-pad], seq, nil
 }
 
 // window is an anti-replay sliding window over sequence numbers.

@@ -28,6 +28,8 @@ func settingsFlags(f *pflag.FlagSet, s *manage.Settings) {
 	f.BoolVar(&s.NoDF, "no-pmtud", false, "turn path MTU discovery off (nopmtudisc): outer packets don't set DF themselves, so the path may fragment them (SIT, IPIP, GRE, GRETAP, EoIP over IPv4)")
 	f.BoolVar(&s.IgnoreDF, "ignore-df", false, "with --no-pmtud on GRE and GRETAP over IPv4: fragment oversized packets even when the inner packet sets DF")
 	f.IntVar(&s.Padding, "padding", 0, "NeoObfs: up to this many random padding bytes per packet (0-255)")
+	f.StringVar(&s.Carrier, "carrier", "", "NeoObfs: how its packets travel: udp (default) or dns, as DNS queries to the far end's port 53, for paths that cut every other flow after a few packets")
+	f.StringVar(&s.FEC, "fec", "", "NeoObfs: follow every K packets with M parity packets (K:M, e.g. 10:5), so the far end rebuilds up to M lost of each K without waiting; for paths that lose packets")
 	f.IntVar(&s.Keepalive, "keepalive", 0, "WireGuard/NeoObfs keepalive in seconds (-1 = off, default 25)")
 	f.StringVar(&s.PeerKey, "peer-key", "", "WireGuard: the far end's public key, when it keeps a key of its own (without it a router takes the key in 'neotunnel tunnel mikrotik')")
 	f.StringVar(&s.Profile, "profile", "", "speed profile: lean (low latency, light traffic), balanced (default) or max (heavy traffic, uses every CPU core)")
@@ -85,7 +87,8 @@ func tunnelSetCmd() *cobra.Command {
 		Short: "Change a tunnel's advanced settings (MTU, encryption, TTL, port, ...)",
 		Example: `  neotunnel tunnel set t1 --encrypt aes-gcm-128
   neotunnel tunnel set t1 --mtu 0
-  neotunnel tunnel set t1 --mtu 1400 --ttl 64`,
+  neotunnel tunnel set t1 --mtu 1400 --ttl 64
+  neotunnel tunnel set o1 --carrier dns --fec 10:5`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := loadNode()
@@ -113,6 +116,11 @@ func tunnelSetCmd() *cobra.Command {
 			keep("tunnel-id", func() { s.TunnelID = cur.TunnelID })
 			keep("profile", func() { s.Profile = cur.Profile })
 			keep("lanes", func() { s.Lanes = cur.Lanes })
+			keep("reverse", func() { s.Reverse = cur.Reverse })
+			keep("sni", func() { s.SNI = cur.SNI })
+			keep("conns", func() { s.Conns = cur.Conns })
+			keep("carrier", func() { s.Carrier = cur.Carrier })
+			keep("fec", func() { s.FEC = cur.FEC })
 			if f.Changed("no-encrypt") {
 				s.Encrypt = ""
 			}
