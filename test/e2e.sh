@@ -112,7 +112,9 @@ pass "add and remove pushed automatically (vxlan)"
 # 3b. The interactive menu, driven through a real pseudo-terminal: create a
 #     VXLAN tunnel to edge (1 → edge, kind 9 = vxlan, no protection, no
 #     port, no forward, name m1, confirm), then quit.
-keys() { for k in "$@"; do printf '%b' "$k"; sleep 0.7; done; }
+#     Keys go 1 s apart: a menu of ten or more items waits 0.7 s after a
+#     digit for a second one.
+keys() { for k in "$@"; do printf '%b' "$k"; sleep 1; done; }
 keys '1' '1' '9' '\r' '\r' '\r' 'm1\r' 'y\r' ' ' 'q' |
   ip netns exec $HUB env NEOTUNNEL_DIR=$WORK/hub TERM=xterm script -qfec "$BIN" /dev/null > "$WORK/menu.log" 2>&1 || true
 grep -q "menu closed" "$WORK/menu.log" || { tail -c 3000 "$WORK/menu.log"; fail "menu did not exit cleanly"; }

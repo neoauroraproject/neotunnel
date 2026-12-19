@@ -351,11 +351,12 @@ func (t *tui) choose(header, title string, items []item, sel int) int {
 			case r >= '1' && r <= '9':
 				n := int(r - '0')
 				// With ten or more items a digit that can start a two-digit
-				// number waits briefly for the second digit.
+				// number waits briefly for the second digit. Two digits that
+				// name no item are a pick and the next screen's first key.
 				if n*10 <= len(items) && (t.r.Buffered() > 0 || inputWithin(t.fd, 700*time.Millisecond)) {
 					if b2, err := t.r.ReadByte(); err == nil {
-						if b2 >= '0' && b2 <= '9' {
-							n = n*10 + int(b2-'0')
+						if n2 := n*10 + int(b2-'0'); b2 >= '0' && b2 <= '9' && n2 <= len(items) && !items[n2-1].off {
+							n = n2
 						} else {
 							t.r.UnreadByte()
 						}
