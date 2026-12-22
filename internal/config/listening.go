@@ -24,10 +24,41 @@ func PortKey(proto string, port uint16) string {
 // which listens on the server's own address (see Taken).
 const LoopbackSuffix = "@lo"
 
-// Taken reports whether keys hold proto/port for t: a listener on a
-// loopback address counts unless t is a DNS carrier.
+// AddrSuffix marks a listener bound to one other address of the server
+// ("udp/53@=10.0.0.5", e.g. a resolver on a bridge or a private address):
+// the DNS carrier minds only one on the address it listens on itself.
+const AddrSuffix = "@="
+
+// Taken reports whether keys hold proto/port for t. A listener on every
+// address counts for every tunnel; one on a loopback or another single
+// address counts unless t is a DNS carrier, which listens on its own
+// address only (one bound to that address still counts).
 func Taken(keys map[string]bool, t Tunnel, k string) bool {
-	return keys[k] || (t.Carrier != CarrierDNS && keys[k+LoopbackSuffix])
+	if keys[k] {
+		return true
+	}
+	if t.Carrier == CarrierDNS {
+		for _, sd := range t.Sides {
+			if sd.Endpoint != "" && keys[k+AddrSuffix+sd.Endpoint] {
+				return true
+			}
+		}
+		return false
+	}
+	return Held(keys, k)
+}
+
+// Held reports whether anything listens on k, on whatever address.
+func Held(keys map[string]bool, k string) bool {
+	if keys[k] {
+		return true
+	}
+	for x := range keys {
+		if strings.HasPrefix(x, k+"@") {
+			return true
+		}
+	}
+	return false
 }
 
 // ForwardPorts lists the ports ("udp/2053") clients of forwards reach on

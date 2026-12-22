@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -52,10 +53,14 @@ const (
 	// have forgotten it).
 	synEvery    = time.Second
 	rehandshake = 60 * time.Second
+	// fakeWarnAfter is how long the opener waits for a SYN-ACK before the
+	// log says nothing answers.
+	fakeWarnAfter = 15 * time.Second
 )
 
 // fakeTCP is one end of the carrier.
 type fakeTCP struct {
+	name   string // the link's, for the log
 	local  netip.Addr
 	port   uint16 // ours
 	client bool
@@ -74,24 +79,27 @@ type fakeTCP struct {
 	est    atomic.Bool   // the handshake is done
 	lastRx atomic.Int64  // unix nanos of the last segment from the far end
 
-	mu      sync.Mutex
-	iss     uint32
-	lastSyn time.Time
-	ctl     []byte // a control segment being built (under mu)
+	mu       sync.Mutex
+	iss      uint32
+	lastSyn  time.Time
+	waitFrom time.Time // the first unanswered SYN since the last handshake
+	warned   bool      // the log has said nothing answers
+	lastLog  time.Time // the last handshake the log noted (side 1)
+	ctl      []byte    // a control segment being built (under mu)
 
 	done chan struct{}
 	wg   sync.WaitGroup
 }
 
 // newFakeTCP opens the sockets of a carrier on port to peer's address.
-func newFakeTCP(port uint16, client bool, peer *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
+func newFakeTCP(name string, port uint16, client bool, peer *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
 	remote := peer.Load().Addr().Unmap()
 	v6 := remote.Is6()
 	local, err := routeSource(remote)
 	if err != nil {
 		return nil, err
 	}
-	f := &fakeTCP{local: local, port: port, client: client, v6: v6, peer: peer, done: make(chan struct{}), ctl: make([]byte, 64)}
+	f := &fakeTCP{name: name, local: local, port: port, client: client, v6: v6, peer: peer, done: make(chan struct{}), ctl: make([]byte, 64)}
 	if err := f.openTX(); err != nil {
 		return nil, err
 	}
@@ -270,6 +278,14 @@ func (f *fakeTCP) opener() {
 		quiet := time.Since(time.Unix(0, f.lastRx.Load())) > rehandshake
 		if f.est.Load() && quiet && time.Since(f.lastSyn) > rehandshake {
 			f.est.Store(false)
+		}
+		if !f.est.Load() && f.waitFrom.IsZero() {
+			f.waitFrom = time.Now()
+		}
+		if !f.est.Load() && !f.warned && time.Since(f.waitFrom) > fakeWarnAfter {
+			f.warned = true
+			to := *f.peer.Load()
+			log.Printf("obfs %s: FakeTCP: no answer from %s to the handshake (SYN) from %s for %s; TCP port %d may be blocked on the way or by the far server's provider firewall, or the far server isn't running this tunnel", f.name, to, f.local, fakeWarnAfter, to.Port())
 		}
 		if !f.est.Load() && time.Since(f.lastSyn) >= synEvery {
 			var b [4]byte
@@ -474,6 +490,10 @@ func (f *fakeTCP) datagrams(pkt []byte, each func(d []byte, from netip.AddrPort)
 		f.sndNxt.Store(f.iss + 1)
 		f.sendCtl(tcpFlagSYN|tcpFlagACK, f.iss, seq+1, from)
 		f.est.Store(true)
+		if time.Since(f.lastLog) > 10*time.Minute {
+			f.lastLog = time.Now()
+			log.Printf("obfs %s: FakeTCP: handshake from %s, answered", f.name, from)
+		}
 		f.mu.Unlock()
 		return true
 	case flags&tcpFlagSYN != 0:
@@ -483,6 +503,10 @@ func (f *fakeTCP) datagrams(pkt []byte, each func(d []byte, from netip.AddrPort)
 			f.sndNxt.Store(f.iss + 1)
 			f.sendCtl(tcpFlagACK, f.iss+1, seq+1, from)
 			f.est.Store(true)
+			if f.warned {
+				log.Printf("obfs %s: FakeTCP: %s answers now; connected", f.name, from)
+			}
+			f.waitFrom, f.warned = time.Time{}, false
 		}
 		f.mu.Unlock()
 		return true

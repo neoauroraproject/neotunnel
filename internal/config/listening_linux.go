@@ -2,6 +2,8 @@ package config
 
 import (
 	"bufio"
+	hexpkg "encoding/hex"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,6 +53,8 @@ func listening() []string {
 			k := PortKey(f.proto, uint16(p))
 			if loopback(hexAddr) {
 				k += LoopbackSuffix
+			} else if a, ok := procAddr(hexAddr); ok && !a.IsUnspecified() {
+				k += AddrSuffix + a.String()
 			}
 			if !seen[k] {
 				seen[k] = true
@@ -60,6 +64,20 @@ func listening() []string {
 		fh.Close()
 	}
 	return out
+}
+
+// procAddr reads a /proc/net address: hex, each 32-bit word in host
+// (little-endian) order.
+func procAddr(hex string) (netip.Addr, bool) {
+	b, err := hexpkg.DecodeString(hex)
+	if err != nil || (len(b) != 4 && len(b) != 16) {
+		return netip.Addr{}, false
+	}
+	for i := 0; i < len(b); i += 4 {
+		b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a.Unmap(), true
 }
 
 // loopback reports whether a /proc/net address (hex, in host order by

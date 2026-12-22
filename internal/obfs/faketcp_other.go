@@ -12,7 +12,7 @@ const fakeHdr = 32
 
 type fakeTCP struct{}
 
-func newFakeTCP(uint16, bool, *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
+func newFakeTCP(string, uint16, bool, *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
 	return nil, errors.New("the FakeTCP carrier runs on Linux only")
 }
 

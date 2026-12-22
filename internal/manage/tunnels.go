@@ -445,6 +445,11 @@ func PlanTunnel(st *config.State, req TunnelRequest) (string, []config.Tunnel, e
 		opts := TunnelOpts{Kind: string(k), Peer: req.Peer, Remote: req.Remote, PoolChoice: req.PoolChoice, stacked: i > 0}
 		if i == 0 {
 			opts.Port = port // the port belongs to the outer tunnel
+			if k == config.KindObfs {
+				// Its port checks depend on it: the DNS carrier minds only
+				// what listens on its own address.
+				opts.Carrier = req.Carrier
+			}
 		}
 		t, err := NewTunnel(st, n, opts)
 		if err != nil {

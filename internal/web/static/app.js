@@ -1164,7 +1164,7 @@
           <dl class="kv">
             ${t.here4 ? html`<dt>IPv4 این طرف / آن طرف</dt><dd class="ltr">${t.here4.split("/")[0]} ⇄ ${t.there4}</dd>` : ""}
             ${t.here6 ? html`<dt>IPv6</dt><dd class="ltr small">${t.here6.split("/")[0]} ⇄ ${t.there6}</dd>` : ""}
-            ${t.base_port ? html`<dt>پورت UDP</dt><dd class="ltr">${t.base_port}</dd>` : ""}
+            ${t.base_port ? html`<dt>پورت ${basePortName(t)}</dt><dd class="ltr">${t.base_port}</dd>` : ""}
             ${t.path_mtu ? html`<dt>MTU مسیر (اندازه‌گیری‌شده)</dt><dd class="ltr">${t.path_mtu}</dd>` : ""}
             ${t.wg_key ? html`<dt>کلید عمومی WireGuard</dt><dd class="ltr small sens">${t.wg_key}</dd>` : ""}
             ${fwd.length ? html`<dt>پورت‌ها</dt><dd>${fwd.map((f) => html`<span class="tag ltr">${f.ports}${f.to ? " → " + f.to : ""}</span> `)}</dd>` : ""}
@@ -1385,7 +1385,7 @@
   // Tunnels grouped by the server they go to: a header with its flag and a
   // summary, then its tunnels as compact rows (or cards). Groups fold, and
   // with many tunnels a filter and a search come up.
-  const tproblem = (t) => { const [st] = status(t); return st === "bad" || st === "warn"; };
+  const tproblem = (t) => { const [st] = status(t); return st === "bad" || st === "warn" || ["down", "bad"].includes(grade(t.health)); };
   // What each tunnel does for the forwarded ports: carries them now
   // (active), waits as their backup (n-th choice), or is their first choice
   // but failed, so traffic moved off it until it recovers (down).
@@ -1488,12 +1488,15 @@
       return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib) || a.localeCompare(b);
     });
   }
+  // How the bottom layer's port carries packets: UDP, TCP, or one of
+  // NeoObfs' carriers.
+  const basePortName = (t) => ({ faketcp: "FakeTCP", dns: "DNS" }[t.settings && t.settings.carrier] || (t.kind === "tcp" ? "TCP" : "UDP"));
   function tunnelRow(t, roles) {
     const ro = roles && roles[t.name];
     const r = rate(t.name), open = S.open === t.name, [st, label] = status(t), h = t.health;
     const off = t.limits && t.limits.disabled, busy = S.restarting[t.name];
     const ping = off ? "" : h && h.probes >= 3 ? (h.passes ? ms(h.ping_ms) + (h.loss >= 1 ? ` · ${h.loss.toFixed(0)}٪` : "") : "بدون پاسخ") : "";
-    const port = t.stream ? `TCP ${t.stream.ports.join("، ")}` : t.base_port ? `${t.kind === "tcp" ? "TCP" : "UDP"} ${t.base_port}` : "";
+    const port = t.stream ? `TCP ${t.stream.ports.join("، ")}` : t.base_port ? `${basePortName(t)} ${t.base_port}` : "";
     return html`<div class="trow ${open ? "open" : ""} ${off ? "off" : ""}" data-key="tr-${t.name}" data-tq="${(tname(t) + " " + t.name + " " + t.kind).toLowerCase()}">
       <button class="tr-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
         <i class="dot ${busy ? "busy" : st}" title="${busy ? "در حال ری‌استارت" : label}"></i>
@@ -1584,7 +1587,7 @@
     return html`<article class="tcard ${open ? "open" : ""} ${off ? "off" : ""}" data-key="tc-${t.name}">
       <button class="tc-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
         <div class="tc-top"><span class="state"><i class="dot ${busy ? "busy" : st}"></i>${busy ? "در حال ری‌استارت…" : label}</span>${ping ? html`<span class="faint small ltr">${ping}</span>` : ""}</div>
-        <div class="tc-name"><b>${tname(t)}</b><span>${kindTitle(t)}${t.stream ? ` · TCP ${t.stream.ports.join("، ")}` : t.base_port ? ` · ${t.kind === "tcp" ? "TCP" : "UDP"} ${t.base_port}` : ""}</span></div>
+        <div class="tc-name"><b>${tname(t)}</b><span>${kindTitle(t)}${t.stream ? ` · TCP ${t.stream.ports.join("، ")}` : t.base_port ? ` · ${basePortName(t)} ${t.base_port}` : ""}</span></div>
         <div class="tc-dest">${I.server(14)} ${pname(t.peer) || "دستگاه دیگر"} <span class="ltr faint">${t.far_ip}</span></div>
         <div class="tc-rates"><div><span class="faint small">دانلود</span><b class="ltr" data-live="rx:${t.name}">${unitSmall(fmtRate(r.rx))}</b></div><div><span class="faint small">آپلود</span><b class="ltr" data-live="tx:${t.name}">${unitSmall(fmtRate(r.tx))}</b></div><div><span class="faint small">امروز</span><b class="ltr" data-live="today:${t.name}">${unitSmall(fmtBytes(t.today.rx + t.today.tx))}</b></div></div>
         ${off ? "" : pingTrend(pings && Object.assign({ name: t.name }, pings))}

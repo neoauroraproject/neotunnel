@@ -510,7 +510,7 @@ func checkListeners(st *config.State, r ForwardRequest, t config.Tunnel) error {
 		}
 		for _, pr := range protos {
 			k := config.PortKey(pr, uint16(p))
-			if !held[k] && !held[k+config.LoopbackSuffix] {
+			if !config.Held(held, k) {
 				continue
 			}
 			who := portowner.Describe(pr, uint16(p))

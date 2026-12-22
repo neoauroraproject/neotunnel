@@ -52,16 +52,25 @@ func takenPorts(s *config.State, peer string) map[string]bool {
 func portTaken(s *config.State, proto string, port uint16, peer string, dns bool) error {
 	k := config.PortKey(proto, port)
 	t := config.Tunnel{Sides: [2]config.Side{{Node: peer}}}
+	if p, ok := s.Peer(peer); ok {
+		t.Sides[0].Endpoint = p.Address
+	}
 	if dns {
 		t.Carrier = config.CarrierDNS
 	}
 	if s.ForwardPorts(s.Self)[k] || (peer != "" && s.ForwardPorts(peer)[k]) {
 		return fmt.Errorf("%s port %d is used by a forward (its clients come in on it); choose another port for the tunnel", proto, port)
 	}
+	here := map[string]bool{}
 	for _, l := range s.OtherListeners() {
-		if l == k || (!dns && l == k+config.LoopbackSuffix) {
-			return fmt.Errorf("another program on this server (X-UI, a web server...) listens on %s port %d; choose another port for the tunnel", proto, port)
-		}
+		here[l] = true
+	}
+	self := config.Tunnel{Sides: [2]config.Side{{Node: s.Self, Endpoint: s.Address}}}
+	if dns {
+		self.Carrier = config.CarrierDNS
+	}
+	if config.Taken(here, self, k) {
+		return fmt.Errorf("another program on this server (X-UI, a web server...) listens on %s port %d; choose another port for the tunnel", proto, port)
 	}
 	if peer != "" && s.PeerTakes(t, port, proto == "tcp") {
 		return fmt.Errorf("%s port %d is taken on %s; choose another port for the tunnel", proto, port, peer)

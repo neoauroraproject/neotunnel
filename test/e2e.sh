@@ -334,6 +334,47 @@ in_hub tunnel remove o3 >/dev/null || fail "remove o3"
 hup 2
 pass "NeoObfs as TCP carries ping and a speed test with all UDP dropped, without a reset, and comes back after a restart"
 
+# 12a2. As the panel's wizard makes it: GRE inside NeoObfs as TCP. When
+#       nothing answers its handshake, the log says which port to look at.
+in_hub quick edge --name f1 --mode gre --obfs --carrier faketcp >/dev/null || fail "quick gre over faketcp"
+hup 3
+ok=
+for _ in $(seq 30); do ip netns exec $HUB ping -c 1 -W 1 "$(inner $EDGE nt-f1)" >/dev/null 2>&1 && { ok=1; break; }; done
+[ -n "$ok" ] || { tail -20 "$WORK/hub.log"; fail "no ping through GRE over FakeTCP"; }
+grep -q "FakeTCP: handshake from" "$WORK/edge.log" || fail "edge did not log the FakeTCP handshake"
+fport=$(python3 -c "import json;print([t['port'] for t in json.load(open('$WORK/hub/state.json'))['tunnels'] if t['name']=='f1-o'][0])")
+# (Edge's packet socket sees what comes in before nftables: drop on the
+# way out of hub.)
+ip netns exec $HUB nft -f - <<NFT || fail "nft: drop FakeTCP"
+table inet e2e_ft {
+  chain o {
+    type filter hook output priority -600; policy accept;
+    tcp dport $fport drop
+  }
+}
+NFT
+kill "$(cat "$WORK/edge.pid")"; sleep 0.5; start_edge
+for i in $(seq 110); do grep -q "FakeTCP: no answer from" "$WORK/hub.log" && break; sleep 1; done
+grep -q "FakeTCP: no answer from .*TCP port $fport" "$WORK/hub.log" || { tail -10 "$WORK/hub.log"; fail "hub did not log that FakeTCP got no answer"; }
+ip netns exec $HUB nft delete table inet e2e_ft
+in_hub tunnel remove f1 >/dev/null || fail "remove f1"
+hup 2
+pass "GRE inside NeoObfs as TCP works, and a FakeTCP handshake nobody answers is in the log with its port"
+
+# 12a3. The DNS carrier minds only what listens on its own address: a
+#       resolver on another address of edge (dnsmasq on a bridge) leaves
+#       port 53 to it; one on every address doesn't.
+ip -n $EDGE link add ntdummy type dummy; ip -n $EDGE addr add 10.99.0.1/24 dev ntdummy; ip -n $EDGE link set ntdummy up
+ip netns exec $EDGE python3 -c "import socket,time;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('10.99.0.1',53));time.sleep(120)" &
+dnspid=$!
+for i in $(seq 60); do grep -q 'udp/53@=10.99.0.1' "$WORK/hub/state.json" && break; sleep 1; done
+grep -q 'udp/53@=10.99.0.1' "$WORK/hub/state.json" || fail "edge did not report its resolver on 10.99.0.1"
+out=$(in_hub quick edge --name d1 --mode gre --obfs --carrier dns 2>&1) || { echo "$out"; fail "DNS carrier refused beside a resolver on another address"; }
+in_hub tunnel remove d1 >/dev/null || fail "remove d1"
+kill $dnspid 2>/dev/null; ip -n $EDGE link del ntdummy
+hup 2
+pass "DNS carrier allowed beside a resolver on another address"
+
 # 12b. TCP transport (user space): plain and with a stream cipher, a speed
 #      test through it, recovery when the far daemon restarts, and the
 #      panel's check, which brings a temporary TCP tunnel up in both daemons.

@@ -180,7 +180,7 @@ func startFake(c Config, cd *codec) (*Link, error) {
 	l := &Link{cfg: c, tun: tf, vnet: vnet, codec: cd, fecr: newFECReceiver(), done: make(chan struct{}), pre: FakeTCPOverhead}
 	remote := c.Remote
 	l.peer.Store(&remote)
-	if l.fake, err = newFakeTCP(c.Port, c.Side == 0, &l.peer); err != nil {
+	if l.fake, err = newFakeTCP(c.Name, c.Port, c.Side == 0, &l.peer); err != nil {
 		tf.Close()
 		return nil, fmt.Errorf("FakeTCP carrier: %w", err)
 	}
