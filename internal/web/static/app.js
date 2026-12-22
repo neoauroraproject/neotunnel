@@ -436,8 +436,56 @@
   // A country's flag: the emoji from its two letters, except on Windows,
   // whose fonts draw those as letters, so it gets a small code tag instead.
   const winFlags = /Windows/.test(navigator.userAgent);
-  const flag = (cc) => !cc ? "" : winFlags ? html`<span class="flag cc" title="${cc}">${cc}</span>`
-    : html`<span class="flag" title="${cc}" role="img" aria-label="${cc}">${String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65))}</span>`;
+  // Country flags drawn here (30×20), so they show on Windows too, where the
+  // emoji is two letters, and need nothing from outside the panel.
+  const FLAGS = (() => {
+    const W = 30, Hh = 20;
+    const rect = (x, y, w, h, c) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"/>`;
+    const hz = (cs, ws) => { ws = ws || cs.map(() => 1); const t = ws.reduce((a, b) => a + b, 0); let y = 0; return cs.map((c, i) => { const h = (Hh * ws[i]) / t, r = rect(0, y.toFixed(2), W, (h + 0.05).toFixed(2), c); y += h; return r; }).join(""); };
+    const vt = (cs, ws) => { ws = ws || cs.map(() => 1); const t = ws.reduce((a, b) => a + b, 0); let x = 0; return cs.map((c, i) => { const w = (W * ws[i]) / t, r = rect(x.toFixed(2), 0, (w + 0.05).toFixed(2), Hh, c); x += w; return r; }).join(""); };
+    const nordic = (bg, cr, inner) => rect(0, 0, W, Hh, bg) + rect(8, 0, 5, Hh, cr) + rect(0, 7.5, W, 5, cr) + (inner ? rect(9.5, 0, 2, Hh, inner) + rect(0, 9, W, 2, inner) : "");
+    const star = (cx, cy, r, c) => { let d = ""; for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 ? r * 0.4 : r; d += (i ? "L" : "M") + (cx + rr * Math.cos(a)).toFixed(2) + " " + (cy + rr * Math.sin(a)).toFixed(2); } return `<path d="${d}Z" fill="${c}"/>`; };
+    const circle = (cx, cy, r, c) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${c}"/>`;
+    const uj = (w, h) => `<svg x="0" y="0" width="${w}" height="${h}" viewBox="0 0 60 30" preserveAspectRatio="none"><rect width="60" height="30" fill="#012169"/><path d="M0 0L60 30M60 0L0 30" stroke="#fff" stroke-width="6"/><path d="M0 0L60 30M60 0L0 30" stroke="#C8102E" stroke-width="2"/><path d="M30 0V30M0 15H60" stroke="#fff" stroke-width="10"/><path d="M30 0V30M0 15H60" stroke="#C8102E" stroke-width="6"/></svg>`;
+    const us = () => { let r = ""; for (let i = 0; i < 13; i++) r += rect(0, ((i * Hh) / 13).toFixed(2), W, (Hh / 13 + 0.05).toFixed(2), i % 2 ? "#fff" : "#B22234"); r += rect(0, 0, 12, (Hh * 7) / 13, "#3C3B6E"); for (let y = 0; y < 4; y++) for (let x = 0; x < 5; x++) r += circle(1.4 + x * 2.3, 1.4 + y * 2.6, 0.45, "#fff"); return r; };
+    return {
+      DE: hz(["#000", "#DD0000", "#FFCE00"]), NL: hz(["#AE1C28", "#fff", "#21468B"]), RU: hz(["#fff", "#0039A6", "#D52B1E"]),
+      AT: hz(["#ED2939", "#fff", "#ED2939"]), PL: hz(["#fff", "#DC143C"]), UA: hz(["#0057B7", "#FFD700"]), LT: hz(["#FDB913", "#006A44", "#C1272D"]),
+      EE: hz(["#0072CE", "#000", "#fff"]), LU: hz(["#ED2939", "#fff", "#00A1DE"]), HU: hz(["#CE2939", "#fff", "#477050"]), BG: hz(["#fff", "#00966E", "#D62612"]),
+      AM: hz(["#D90012", "#0033A0", "#F2A800"]), IR: hz(["#239F40", "#fff", "#DA0000"]), ID: hz(["#E70011", "#fff"]), MC: hz(["#CE1126", "#fff"]), SG: hz(["#EF3340", "#fff"]),
+      LV: hz(["#9E3039", "#fff", "#9E3039"], [2, 1, 2]), ES: hz(["#AA151B", "#F1BF00", "#AA151B"], [1, 2, 1]), EG: hz(["#CE1126", "#fff", "#000"]), IQ: hz(["#CE1126", "#fff", "#000"]),
+      AZ: hz(["#00B5E2", "#EF3340", "#509E2F"]), RS: hz(["#C6363C", "#0C4076", "#fff"]), SI: hz(["#fff", "#005DA4", "#ED1C24"]), HR: hz(["#FF0000", "#fff", "#171796"]), KZ: rect(0, 0, W, Hh, "#00AFCA") + circle(15, 10, 4, "#FEC50C"),
+      FR: vt(["#002395", "#fff", "#ED2939"]), IT: vt(["#009246", "#fff", "#CE2B37"]), IE: vt(["#169B62", "#fff", "#FF883E"]), BE: vt(["#000", "#FAE042", "#ED2939"]),
+      RO: vt(["#002B7F", "#FCD116", "#CE1126"]), MD: vt(["#0046AE", "#FFD200", "#CC092F"]), NG: vt(["#008751", "#fff", "#008751"]), PT: vt(["#006600", "#FF0000"], [2, 3]),
+      CA: vt(["#D52B1E", "#fff", "#D52B1E"], [1, 2, 1]) + `<path d="M15 4.5L16.6 8.2L19.5 7.5L18.2 11L20 12.2L15.6 13.4L15.4 16H14.6L14.4 13.4L10 12.2L11.8 11L10.5 7.5L13.4 8.2Z" fill="#D52B1E"/>`,
+      SE: nordic("#006AA7", "#FECC00"), FI: nordic("#fff", "#002F6C"), DK: nordic("#C8102E", "#fff"), NO: nordic("#BA0C2F", "#fff", "#00205B"), IS: nordic("#02529C", "#fff", "#DC1E35"),
+      CH: rect(0, 0, W, Hh, "#DA291C") + rect(13, 4, 4, 12, "#fff") + rect(9, 8, 12, 4, "#fff"),
+      GE: rect(0, 0, W, Hh, "#fff") + rect(12.5, 0, 5, Hh, "#FF0000") + rect(0, 7.5, W, 5, "#FF0000"),
+      JP: rect(0, 0, W, Hh, "#fff") + circle(15, 10, 6, "#BC002D"),
+      KR: rect(0, 0, W, Hh, "#fff") + `<path d="M9 10A6 6 0 0 1 21 10Z" fill="#CD2E3A"/><path d="M9 10A6 6 0 0 0 21 10Z" fill="#0047A0"/>`,
+      TR: rect(0, 0, W, Hh, "#E30A17") + circle(11.5, 10, 5, "#fff") + circle(12.8, 10, 4, "#E30A17") + star(18.2, 10, 2.6, "#fff"),
+      CN: rect(0, 0, W, Hh, "#EE1C25") + star(6, 6, 3.2, "#FFFF00"),
+      VN: rect(0, 0, W, Hh, "#DA251D") + star(15, 10, 5, "#FFFF00"),
+      IL: rect(0, 0, W, Hh, "#fff") + rect(0, 2, W, 2.5, "#0038B8") + rect(0, 15.5, W, 2.5, "#0038B8") + `<path d="M15 6.2L18.4 12.1H11.6ZM15 13.8L11.6 7.9H18.4Z" fill="none" stroke="#0038B8" stroke-width=".8"/>`,
+      AE: hz(["#00732F", "#fff", "#000"]) + rect(0, 0, 8, Hh, "#FF0000"),
+      CZ: hz(["#fff", "#D7141A"]) + `<path d="M0 0L15 10L0 20Z" fill="#11457E"/>`,
+      GR: (() => { let r = ""; for (let i = 0; i < 9; i++) r += rect(0, ((i * Hh) / 9).toFixed(2), W, (Hh / 9 + 0.05).toFixed(2), i % 2 ? "#fff" : "#0D5EAF"); return r + rect(0, 0, 11.1, 11.1, "#0D5EAF") + rect(4.45, 0, 2.2, 11.1, "#fff") + rect(0, 4.45, 11.1, 2.2, "#fff"); })(),
+      IN: hz(["#FF9933", "#fff", "#138808"]) + `<circle cx="15" cy="10" r="2.4" fill="none" stroke="#000080" stroke-width=".6"/>`,
+      BR: rect(0, 0, W, Hh, "#009C3B") + `<path d="M15 2.5L27 10L15 17.5L3 10Z" fill="#FFDF00"/>` + circle(15, 10, 4, "#002776"),
+      SA: rect(0, 0, W, Hh, "#006C35") + rect(8, 13, 14, 1, "#fff"),
+      GB: uj(W, Hh), UK: uj(W, Hh), US: us(),
+      AU: rect(0, 0, W, Hh, "#012169") + uj(15, 10) + star(7.5, 15, 2, "#fff") + star(23, 6, 1.3, "#fff") + star(21, 14, 1.3, "#fff") + star(25.5, 11, 1.3, "#fff"),
+      NZ: rect(0, 0, W, Hh, "#012169") + uj(15, 10) + star(22, 5, 1.3, "#CC142B") + star(25, 9.5, 1.3, "#CC142B") + star(21, 15, 1.3, "#CC142B"),
+      HK: rect(0, 0, W, Hh, "#DE2910") + circle(15, 10, 3, "#fff"),
+    };
+  })();
+  const flag = (cc) => {
+    if (!cc) return "";
+    const up = cc.toUpperCase(), f = FLAGS[up];
+    if (f) return raw(`<svg class="flag sv" viewBox="0 0 30 20" role="img" aria-label="${esc(up)}"><title>${esc(up)}</title>${f}</svg>`);
+    return winFlags ? html`<span class="flag cc" title="${cc}">${cc}</span>`
+      : html`<span class="flag" title="${cc}" role="img" aria-label="${cc}">${String.fromCodePoint(...[...up].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65))}</span>`;
+  };
   const pname = (name) => { if (!name) return ""; const p = peer(name); return p ? plabel(p) : S.ov && name === S.ov.node.name ? nodeName() : name; };
   const tlabel = (name) => { const t = tunnel(name); return t ? tname(t) : name; };
   const status = (t) => {
@@ -598,6 +646,7 @@
         ${S.route === "dashboard" ? "" : html`<div class="head"><div><h1>${title}</h1><div class="sub">${sub}</div></div>
           <div class="tools">${tools}</div></div>`}
         ${behindNote()}
+        ${jobBar()}
         ${safeBanner()}
         ${adStrip()}
         ${ov.errors && ov.errors.length ? html`<div class="note bad" style="margin-bottom:14px"><b>${I.alert(16)} مشکل در اعمال تنظیمات</b>${ov.errors.map((e) => { const t = errText(e); return t !== e ? html`<div>${t}<div class="mono faint small">${e}</div></div>` : html`<div class="mono">${e}</div>`; })}</div>` : ""}
@@ -1559,7 +1608,7 @@
         ? html`<div class="tcards">${net.concat(conn).map((t) => tunnelCard(t, ps["p:" + t.name]))}</div>`
         : html`<div class="trows">${net.concat(conn).map((t) => tunnelRow(t, roles))}</div>`;
       const chains = tchains(list.map((t) => t.name));
-      return html`<section class="tgroup ${folded ? "folded" : ""}" data-key="tg-${k}">
+      return html`<section class="tgroup ${folded ? "folded" : ""} ${open && list.includes(open) ? "wide" : ""}" data-key="tg-${k}">
         <button class="tg-head" data-act="tfold" data-key="${k}" aria-expanded="${!folded}">
           ${flag(p && p.country)}<b>${p ? plabel(p) : "دستگاه دیگر"}</b><span class="ltr faint small">${ip}</span>
           <span class="tg-sum small">${list.length} تانل · ${nbad ? html`<span class="bad">${nbad} مشکل‌دار</span>` : html`<span class="ok">همه سالم</span>`}</span>
@@ -1571,7 +1620,9 @@
         ${open && list.includes(open) ? tunnelDetailPanel(open) : ""}
       </section>`;
     });
-    return html`${bar}${shown.length ? groups : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}`;
+    // Each server (country) a box of its own, side by side; the one whose
+    // tunnel is open takes the whole row for its details.
+    return html`${bar}${shown.length ? html`<div class="tgroups">${groups}</div>` : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}`;
   }
 
   function viewTunnels() {
@@ -1598,7 +1649,7 @@
       <button class="tc-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
         <div class="tc-top"><span class="state"><i class="dot ${busy ? "busy" : st}"></i>${busy ? "در حال ری‌استارت…" : label}</span>${ping ? html`<span class="faint small ltr">${ping}</span>` : ""}</div>
         <div class="tc-name"><b>${tname(t)}</b><span>${kindTitle(t)}${t.stream ? ` · TCP ${t.stream.ports.join("، ")}` : t.base_port ? ` · ${basePortName(t)} ${t.base_port}` : ""}</span></div>
-        <div class="tc-dest">${I.server(14)} ${pname(t.peer) || "دستگاه دیگر"} <span class="ltr faint">${t.far_ip}</span></div>
+        <div class="tc-dest">${t.peer && peer(t.peer) && peer(t.peer).country ? flag(peer(t.peer).country) : I.server(14)} ${pname(t.peer) || "دستگاه دیگر"} <span class="ltr faint">${t.far_ip}</span></div>
         <div class="tc-rates"><div><span class="faint small">دانلود</span><b class="ltr" data-live="rx:${t.name}">${unitSmall(fmtRate(r.rx))}</b></div><div><span class="faint small">آپلود</span><b class="ltr" data-live="tx:${t.name}">${unitSmall(fmtRate(r.tx))}</b></div><div><span class="faint small">امروز</span><b class="ltr" data-live="today:${t.name}">${unitSmall(fmtBytes(t.today.rx + t.today.tx))}</b></div></div>
         ${off ? "" : pingTrend(pings && Object.assign({ name: t.name }, pings))}
         <div class="tc-tags">${t.stream ? html`<span class="tag">${t.settings && t.settings.reverse ? "معکوس" : "مستقیم"} · ${t.stream.sessions}/${t.stream.want} جلسه</span>` : ""}${profileTag(t)}${encryptTag(t)}${t.obfs ? html`<span class="tag lock">${I.mask(12)} مبهم</span>` : ""}${t.limits && t.limits.rate_mbit ? html`<span class="tag ltr">≤ ${t.limits.rate_mbit} Mbps</span>` : ""}${t.limits && t.limits.queue_mbit ? html`<span class="tag" title="صف هوشمند (CAKE) روی ${t.limits.queue_mbit} Mbps">صف هوشمند</span>` : ""}</div>
@@ -3366,6 +3417,18 @@
     return /-udp$/.test(r.name) && r.port ? `${b[1].replace(" روی UDP", "")} روی UDP ${r.port}` : b[1];
   };
 
+  // A test or a smart tunnel being built, on every page, with a way to
+  // stop it at any step: nothing is made from a cancelled build.
+  function jobBar() {
+    const j = S.job;
+    if (!j || j.status !== "running") return "";
+    const what = j.kind === "smart" ? `ساخت تانل هوشمند تا ${pname(j.target) || j.target}` : j.kind === "test" ? `تست تانل ${tlabel(j.target)}` : `مقایسه‌ی تانل‌ها تا ${pname(j.target) || j.target}`;
+    const last = (j.log || [])[(j.log || []).length - 1] || "";
+    return html`<div class="jobbar" role="status"><i class="spin"></i><div class="jb-text"><b>${what}</b>${last ? html`<span class="faint small">${last}</span>` : ""}</div>
+      ${S.route === "speed" ? "" : html`<a class="btn sm ghost" href="#/speed">مشاهده</a>`}
+      <button class="btn sm danger" data-act="cancel-job" ${S.jobStopping ? "disabled" : ""}>${S.jobStopping ? "در حال لغو…" : "لغو"}</button></div>`;
+  }
+
   async function startJob(kind, target, only, extra) {
     try {
       S.job = await api("POST", "jobs", Object.assign({ kind, target, only, seconds: S.speed.secs, streams: S.speed.streams }, extra || {}));
@@ -3403,9 +3466,14 @@
       } else patchGauge();
       kickGauge();
     }
+    else if (!S.modal && !S.edit) {
+      const sig = S.job.status + "|" + (S.job.log || []).length;
+      if (sig !== G.barSig) { G.barSig = sig; draw(); }
+    }
     if (S.job.status === "running") setTimeout(pollJob, 200);
     else {
-      toast(S.job.status === "done" ? (S.job.kind === "smart" ? "تانل هوشمند ساخته شد" : "تست تمام شد") : S.job.error || "تست متوقف شد", S.job.status === "done" ? "ok" : "bad");
+      S.jobStopping = false; if (S.route !== "speed" && !S.modal) draw();
+      toast(S.job.status === "done" ? (S.job.kind === "smart" ? "تانل هوشمند ساخته شد" : "تست تمام شد") : (S.job.status === "cancelled" ? (S.job.kind === "smart" ? "ساخت تانل هوشمند لغو شد؛ چیزی ساخته نشد" : "تست لغو شد") : S.job.error || "تست متوقف شد"), S.job.status === "done" ? "ok" : "bad");
       rememberTest(S.job);
       if (S.job.kind === "smart") refresh().then(draw);
     }
@@ -5184,7 +5252,11 @@
     bench(el) { S.speed.peer = el.dataset.name; startJob("bench", el.dataset.name, S.speed.only); },
     "run-test"() { startJob("test", S.speed.tunnel); },
     "run-bench"() { startJob("bench", S.speed.peer, S.speed.only); },
-    async "cancel-job"() { if (S.job) await api("POST", `jobs/${S.job.id}/cancel`).catch(() => {}); },
+    async "cancel-job"() {
+      if (!S.job || S.job.status !== "running") return;
+      S.jobStopping = true; if (S.modal) drawModal(); else draw();
+      await api("POST", `jobs/${S.job.id}/cancel`).catch(() => {});
+    },
     sec(el) { S.sec = el.dataset.sec; store("nt-settings", S.sec); S.edit = false; S.defs = null; S.fetch = S.fe = S.cert = S.ce = S.restore = S.gv = S.gd = S.tv = S.td = S.apiv = S.apid = S.apiMade = S.hist2 = null; draw(); },
     "rollback-ask"(el) {
       const x = (S.hist2 || [])[+el.dataset.i]; if (!x) return;
