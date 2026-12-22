@@ -1488,6 +1488,15 @@
       return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib) || a.localeCompare(b);
     });
   }
+  // The way to a new smart tunnel from the tunnels page, whatever the view
+  // and whether or not a server has tunnels yet: with one paired server it
+  // opens for it, with more the form asks which.
+  function smartNewBtn() {
+    const ps = (S.ov.peers || []).filter((p) => p.paired);
+    if (!ps.length) return "";
+    const one = ps.length === 1 ? ps[0].name : "";
+    return html`<button class="btn sm primary" data-act="smart-new" data-peer="${one}" title="تست همه‌ی پروتکل‌ها و ساخت بهترین، با رزرو آماده">${I.bolt(14)} تانل هوشمند</button>`;
+  }
   // How the bottom layer's port carries packets: UDP, TCP, or one of
   // NeoObfs' carriers.
   const basePortName = (t) => ({ faketcp: "FakeTCP", dns: "DNS" }[t.settings && t.settings.carrier] || (t.kind === "tcp" ? "TCP" : "UDP"));
@@ -1525,6 +1534,7 @@
         <div class="seg" role="radiogroup" aria-label="فیلتر"><button type="button" role="radio" aria-checked="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-act="tfilter" data-value="all">همه <span class="faint">${ts.length}</span></button><button type="button" role="radio" aria-checked="${filter === "bad"}" class="${filter === "bad" ? "on" : ""}" data-act="tfilter" data-value="bad" ${bad ? "" : "disabled"}>مشکل‌دار <span class="faint">${bad}</span></button></div>
         ${many ? html`<input id="t-q" class="input" type="search" placeholder="جستجوی تانل" value="${S.tq || ""}" aria-label="جستجوی تانل" style="max-width:220px">` : ""}
         <span class="grow"></span>
+        ${smartNewBtn()}
         <div class="seg" role="radiogroup" aria-label="نما"><button type="button" role="radio" aria-checked="${S.tview === "rows"}" class="${S.tview === "rows" ? "on" : ""}" data-act="tview" data-value="rows" title="فهرست فشرده">فهرست</button><button type="button" role="radio" aria-checked="${S.tview === "cards"}" class="${S.tview === "cards" ? "on" : ""}" data-act="tview" data-value="cards" title="کارت‌ها، جدا برای هر سرور">کارت</button><button type="button" role="radio" aria-checked="${S.tview === "grid"}" class="${S.tview === "grid" ? "on" : ""}" data-act="tview" data-value="grid" title="همه‌ی کارت‌ها کنار هم، مثل نمای قدیمی">کنار هم</button></div>
       </div>`;
     if (S.tview === "grid") {
@@ -1567,7 +1577,7 @@
   function viewTunnels() {
     const ts = visible();
     if (ts.length) return viewTunnelGroups(ts);
-    if (!ts.length) return html`<div class="panel"><div class="empty">${I.tunnel(32)}<b>هیچ تانلی وجود ندارد</b>با چند کلیک یک تانل 6to4 بسازید؛ اگر مسیر پروتکل‌ها را می‌بندد، روی پورت UDP یا با NeoObfs اجرایش کنید.<br><button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button></div></div>`;
+    if (!ts.length) return html`<div class="panel"><div class="empty">${I.tunnel(32)}<b>هیچ تانلی وجود ندارد</b>با چند کلیک یک تانل 6to4 بسازید؛ اگر مسیر پروتکل‌ها را می‌بندد، روی پورت UDP یا با NeoObfs اجرایش کنید.<br><button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button></div></div>${smartNewBtn() ? html`<div style="margin-top:12px">${smartNewBtn()}</div>` : ""}`;
     const open = ts.find((t) => t.name === S.open);
     const pm = metrics(S.tpr, ts.map((t) => "p:" + t.name)), ps = (pm && pm.series) || {};
     const net = ts.filter((t) => !t.stream), conn = ts.filter((t) => t.stream);
@@ -4586,10 +4596,15 @@
   // A smart tunnel to a server: a name, what "best" means, and how many
   // reserves; the rest has defaults.
   function smartNewView() {
-    const m = S.modal, p = peer(m.peer), cc = ((p && p.country) || "").toLowerCase();
+    const m = S.modal, ps = (S.ov.peers || []).filter((x) => x.paired);
+    if (!m.peer) m.peer = (ps.find((x) => x.smart) || ps[0] || {}).name || "";
+    const p = peer(m.peer), cc = ((p && p.country) || "").toLowerCase();
     let name = cc || m.peer.slice(0, 8);
     for (let i = 2; smartOf(name) || tunnel(name); i++) name = (cc || m.peer.slice(0, 8)) + i;
-    return html`${modalHead("ساخت تانل هوشمند تا " + (p ? plabel(p) : m.peer))}<form data-form="smart-new"><div class="body stack">
+    const old = p && !p.smart;
+    return html`${modalHead("ساخت تانل هوشمند" + (m.pick ? "" : " تا " + (p ? plabel(p) : m.peer)))}<form data-form="smart-new"><div class="body stack">
+        ${m.pick ? html`<div class="field"><label for="sm-peer">سرور مقصد</label><select id="sm-peer" class="input" data-act="sm-peer">${ps.map((x) => html`<option value="${x.name}" ${x.name === m.peer ? "selected" : ""}>${plabel(x)}${x.smart ? "" : " (نسخه‌ی قدیمی)"}</option>`)}</select></div>` : ""}
+        ${old ? html`<div class="note warn small">نسخه‌ی ${plabel(p)} تانل هوشمند ندارد. اول از صفحه‌ی سرورها ارتقایش دهید.</div>` : ""}
         <div class="help">همه‌ی پروتکل‌ها با تانل موقت تست می‌شوند (حدود یک تا دو دقیقه). بهترین، تانل فعال می‌شود و بعدی، ترجیحاً از خانواده‌ی دیگر، رزرو آماده. یک جفت IP ثابت هم می‌گیرد که با عوض شدن تانل فعال عوض نمی‌شود.</div>
         <div class="grid2"><div class="field"><label for="sm-name">شناسه</label><input id="sm-name" class="input ltr" name="name" value="${name}" maxlength="10" pattern="[a-z0-9][a-z0-9-]{0,9}" required autocomplete="off"><span class="help">حروف کوچک انگلیسی، عدد و خط تیره.</span></div>
         <div class="field"><label for="sm-label">نام نمایشی</label><input id="sm-label" class="input" name="label" dir="auto" maxlength="40" placeholder="${p && p.country ? p.country : ""}" autocomplete="off"></div></div>
@@ -4599,7 +4614,7 @@
         <div class="field"><label for="sm-fwd">فوروارد پورت (اختیاری)</label><input id="sm-fwd" class="input ltr" name="forward" placeholder="443,8443" autocomplete="off"></div></div>
         <label class="check"><input type="checkbox" name="quick"> فقط بررسی اتصال، بدون تست سرعت (سریع‌تر؛ کمترین پینگ برنده است)</label>
       </div>
-      <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit">${I.bolt(16)} تست و ساخت</button></footer></form>`;
+      <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit" ${old ? "disabled" : ""}>${I.bolt(16)} تست و ساخت</button></footer></form>`;
   }
 
   // A removed server that couldn't be told to drop our tunnels.
@@ -4669,6 +4684,7 @@
     if (t.dataset.act === "gd-check") { S.gd[t.dataset.key] = t.checked; S.edit = true; draw(); }
     if (t.dataset.act === "td-alert") { const m = S.td.mute.filter((x) => x !== t.dataset.key); S.td.mute = t.checked ? m : m.concat(t.dataset.key); S.edit = true; }
     if (t.dataset.act === "gd-port") { if (t.value === "auto") delete S.gd.ports[t.dataset.key]; else S.gd.ports[t.dataset.key] = t.value; S.edit = true; }
+    if (t.dataset.act === "sm-peer") { S.modal.peer = t.value; drawModal(); }
     if (t.dataset.act === "fe-group") { const g = S.fe.groups.filter((x) => x !== t.value); S.fe.groups = t.checked ? g.concat(t.value) : g; S.edit = true; }
     if (t.dataset.act === "restore-file" && t.files && t.files[0]) inspectBackup(t.files[0]);
     if (t.dataset.act === "st-check") { setPath(t.dataset.path, t.checked); if (!t.closest(".modal")) S.edit = true; }
@@ -5061,7 +5077,7 @@
     },
     rename(el) { openModal(renameView, { kind: el.dataset.kind, name: el.dataset.name }); },
     "go-tunnels"() { S.drawer = null; location.hash = "#/tunnels"; draw(); },
-    "smart-new"(el) { openModal(smartNewView, { peer: el.dataset.peer }); },
+    "smart-new"(el) { openModal(smartNewView, { peer: el.dataset.peer, pick: !el.dataset.peer }); },
     "smart-open"(el) { openModal(smartView, { name: el.dataset.name, wide: true }); },
     "smart-hist"(el) { loadSmartHist(el.dataset.name, el.dataset.range); },
     "smart-settings"(el) { openModal(smartSettingsView, { name: el.dataset.name, passive: true }); },
