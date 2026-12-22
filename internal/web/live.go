@@ -31,6 +31,7 @@ import (
 	"neotunnel/internal/mikrotik"
 	"neotunnel/internal/pmtu"
 	"neotunnel/internal/safe"
+	"neotunnel/internal/smart"
 	"neotunnel/internal/sysctl"
 	"neotunnel/internal/sysinfo"
 	"neotunnel/internal/traffic"
@@ -115,6 +116,7 @@ func (l *Live) Overview() (Overview, error) {
 			Name: st.Self, Label: st.Label, Address: st.Address, Address6: engine.PublicIPv6(), AESNI: sysinfo.AESNI(), Version: version.Version, Arch: version.Arch(),
 			Key:      identity.Fingerprint(l.ID.PublicString()),
 			Detected: manage.OtherAddress(st), Follows: st.AddressLocal,
+			Country: st.Flag(), CountryAuto: st.Country, CountrySet: st.CountrySet != "",
 		},
 		Revision: st.Revision,
 		Modes:    manage.Modes(),
@@ -165,6 +167,7 @@ func (l *Live) Overview() (Overview, error) {
 		hs = l.Health.Snapshot()
 	}
 	ov.Tunnels = tunnelViews(st, sums, hs)
+	ov.Smart = smartViews(st)
 	ov.Peers = peerViews(st)
 	ov.Forwards = forwardViews(st, sums)
 	ov.Commands = commands(st)
@@ -298,6 +301,7 @@ func peerViews(st *config.State) []PeerView {
 			Name: p.Name, Label: p.Label, Address: p.Address, Address6: p.Address6, AESNI: p.AESNI, Paired: p.Paired(),
 			InSync: p.Paired() && p.AppliedRevision == st.Revision, Applied: p.AppliedRevision,
 			Version: p.Version, Arch: p.Arch, NeoExit: neoexit.Peer(p.Name).Status, Dropped: p.Dropped,
+			Country: p.Flag(), CountryAuto: p.Country, CountrySet: p.CountrySet != "", Smart: p.SmartTunnels,
 		}
 		if !p.LastSeen.IsZero() {
 			v.LastSeen = p.LastSeen.Unix()
@@ -452,6 +456,7 @@ func (l *Live) ForgetMaster(name string) (manage.Change, error) {
 }
 func (l *Live) KeepMaster(name string, keep bool) error { return manage.KeepMaster(name, keep) }
 func (l *Live) SetForgetDays(days int) error            { return manage.SetForgetDays(days) }
+func (l *Live) DismissGone(name string) error           { return manage.DismissGone(name) }
 func (l *Live) DropTunnel(name string) (manage.Change, error) {
 	_, ch, err := manage.DropManaged(name)
 	return ch, err
@@ -504,6 +509,113 @@ func (l *Live) SetLimits(name string, lim manage.Limits) (manage.Change, error) 
 		l.Reconcile()
 	}
 	return ch, err
+}
+
+func (l *Live) CreateSmart(ctx context.Context, req manage.SmartRequest, log func(string), partial func(bench.Result)) ([]bench.Result, error) {
+	g, results, _, err := manage.CreateSmart(ctx, l.ID, req, log, partial)
+	if err != nil {
+		return results, err
+	}
+	log(fmt.Sprintf("smart tunnel %s: %s active, reserves %s", g.Name, g.Members[0], strings.Join(g.Members[1:], ", ")))
+	return results, nil
+}
+
+func (l *Live) RemoveSmart(name string) (manage.Change, error) { return manage.RemoveSmart(name) }
+
+func (l *Live) SetSmart(name string, set manage.SmartSettings) (manage.Change, error) {
+	return manage.SetSmart(name, set)
+}
+
+func (l *Live) SmartSuggest(name string, accept bool) (manage.Change, error) {
+	return manage.SmartSuggest(name, accept)
+}
+
+func (l *Live) SmartOrder(name string, members []string, pinned string) (manage.Change, error) {
+	return manage.SmartOrder(name, members, pinned)
+}
+
+// SmartHistory reads a group's history from this server's files.
+func (l *Live) SmartHistory(name, rng string) (SmartHistory, error) {
+	st, err := config.Load()
+	if err != nil {
+		return SmartHistory{}, err
+	}
+	if !st.IsSmart(name) {
+		return SmartHistory{}, fmt.Errorf("no smart tunnel named %q", name)
+	}
+	span := 24 * time.Hour
+	if rng == "7d" {
+		span = 7 * 24 * time.Hour
+	} else {
+		rng = "24h"
+	}
+	since := time.Now().Add(-span)
+	ps := smart.ReadHistory(name, since)
+	sws := []smart.Switch{}
+	if s := smart.Load()[name]; s != nil {
+		for _, w := range s.Switches {
+			if w.At > since.Unix() {
+				sws = append(sws, w)
+			}
+		}
+	}
+	h := SmartHistory{Range: rng, Step: int(smart.HistoryStep.Seconds()), Summary: smart.Summarize(ps, sws, since), Switches: sws}
+	if rng == "7d" && smart.HistoryStep < 30*time.Minute {
+		ps, h.Step = smart.Downsample(ps, 30*time.Minute), 1800
+	}
+	if ps == nil {
+		ps = []smart.Point{}
+	}
+	h.Points = ps
+	return h, nil
+}
+
+func smartViews(st *config.State) []SmartView {
+	ss := smart.Load()
+	out := []SmartView{}
+	for _, g := range st.SmartGroups() {
+		side, _ := g.SideOf(st.Self)
+		mine, _ := g.Addr(side)
+		far, _ := g.Addr(1 - side)
+		v := SmartView{Name: g.Name, Label: g.Label, Peer: g.Nodes[1-side], Master: g.MasterName, Profile: g.ProfileOf(),
+			Members: g.Members, Active: ss.ActiveOf(g), Pinned: g.Pinned, Manual: g.Manual, Reserves: g.ReservesOf(),
+			Candidates: g.Candidates, Addr: mine.String(), FarAddr: far.String()}
+		if v.Members == nil {
+			v.Members = []string{}
+		}
+		v.Owned, v.Settings, v.Dup = g.Owned(st.Self), manage.SmartSettingsOf(g), g.DupOf()
+		s := ss[g.Name]
+		if s != nil {
+			v.Since, v.Switches = s.Since, s.Switches
+			v.Home, v.Suggest, v.Down, v.Tested = s.Home, s.Suggest, s.Down, s.LastTest
+			now := time.Now().Unix()
+			for t, until := range s.Banned {
+				if until > now {
+					if v.Banned == nil {
+						v.Banned = map[string]int64{}
+					}
+					v.Banned[t] = until
+				}
+			}
+		}
+		v.Stats = []SmartMember{}
+		for _, m := range g.Members {
+			x := smart.Live.Stats(m)
+			sm := SmartMember{Name: m, Test: g.Made[m], Role: "reserve", Answers: x.Answers(time.Now()), Probed: x.Sent > 0,
+				PingMs: float64(x.Avg.Microseconds()) / 1000, P95Ms: float64(x.P95.Microseconds()) / 1000, Loss: x.Loss()}
+			if m == v.Active {
+				sm.Role = "active"
+			}
+			if s != nil {
+				if ms, ok := s.Measured[m]; ok {
+					sm.Up, sm.Down = ms.UpBps, ms.DownBps
+				}
+			}
+			v.Stats = append(v.Stats, sm)
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func (l *Live) RemoveTunnel(name string) (manage.Change, error) {
@@ -580,6 +692,11 @@ func (l *Live) SetNode(name, address string) (manage.Change, error) {
 	return manage.SetNode(name, address)
 }
 
+func (l *Live) SetPeerAddress(peer, address string) (manage.Change, error) {
+	_, ch, err := manage.MovePeerAddress(peer, address)
+	return ch, err
+}
+
 func (l *Live) SetLabel(kind, name, label string) (manage.Change, error) {
 	switch kind {
 	case "tunnel":
@@ -588,6 +705,10 @@ func (l *Live) SetLabel(kind, name, label string) (manage.Change, error) {
 		return manage.Change{}, manage.SetPeerLabel(name, label)
 	case "self":
 		return manage.Change{}, manage.SetSelfLabel(label)
+	case "server-country":
+		return manage.Change{}, manage.SetCountry(name, label)
+	case "self-country":
+		return manage.Change{}, manage.SetCountry("", label)
 	}
 	return manage.Change{}, fmt.Errorf("unknown kind %q", kind)
 }

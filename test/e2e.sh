@@ -61,7 +61,7 @@ ip netns exec $EDGE python3 -m http.server 8080 --directory "$WORK/www" >/dev/nu
 in_hub node --name hub --address $HUB_IP >/dev/null
 in_edge node --name edge --address $EDGE_IP >/dev/null
 in_hub panel setup --port $PANEL_PORT --password $PANEL_PASS >/dev/null || fail "panel setup"
-ip netns exec $HUB env NEOTUNNEL_DIR=$WORK/hub NEOTUNNEL_PEER_WATCH=3s "$BIN" daemon >"$WORK/hub.log" 2>&1 & echo $! > "$WORK/hub.pid"
+ip netns exec $HUB env NEOTUNNEL_DIR=$WORK/hub NEOTUNNEL_PEER_WATCH=3s NEOTUNNEL_SMART_DEAD=20s NEOTUNNEL_SMART_STEP=10s "$BIN" daemon >"$WORK/hub.log" 2>&1 & echo $! > "$WORK/hub.pid"
 start_edge
 sleep 1
 
@@ -215,6 +215,9 @@ api() { ip netns exec $HUB curl -sk -b "$jar" -c "$jar" -H 'Content-Type: applic
 api -d "{\"user\":\"admin\",\"password\":\"wrong\"}" "$base/api/login" | grep -q error || fail "panel accepted a wrong password"
 api -d "{\"user\":\"admin\",\"password\":\"$PANEL_PASS\"}" "$base/api/login" | grep -q '"ok":true' || fail "panel login"
 api "$base/api/overview" | grep -q '"name":"t1"' || fail "overview misses tunnel t1"
+in_hub peer country edge de >/dev/null || fail "set a server's country"
+api "$base/api/overview" | grep -q '"country":"DE"' || fail "the panel shows no flag for edge"
+in_hub peer country edge auto >/dev/null || fail "country back to auto"
 api -d '{"peer":"edge","mode":"gretap","name":"p1"}' "$base/api/tunnels" | grep -q '"ok":true' || fail "create tunnel via panel"
 ip -n $EDGE -d link show nt-p1 | grep -q gretap || fail "panel-created tunnel missing on peer"
 [ "$(ip netns exec $HUB curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PANEL_PORT/")" = 404 ] || fail "panel reachable outside its secret path"
@@ -272,6 +275,64 @@ PY
   ip netns exec $HUB ping -c 3 -W 2 "$(inner $EDGE nt-o1)" >/dev/null || fail "ping through NeoObfs after it moved to AES-GCM"
 fi
 pass "NeoObfs carries traffic, and kernel tunnels stack on it"
+
+# 12a. NeoObfs as TCP (FakeTCP): with every UDP packet between the two
+#      servers dropped, the tunnel still carries ping and a speed test inside
+#      TCP segments, and neither kernel answers them (no resets).
+in_hub tunnel add o3 --kind obfs --peer edge --port 8447 --carrier faketcp >/dev/null || fail "add obfs as TCP"
+hup 3
+for ns in $HUB $EDGE; do
+  ip netns exec $ns nft -f - <<NFT || fail "nft: drop UDP"
+table inet e2e_noudp {
+  chain i {
+    type filter hook prerouting priority -500; policy accept;
+    ip saddr { $HUB_IP, $EDGE_IP } meta l4proto udp drop
+  }
+  chain o {
+    type filter hook output priority -500; policy accept;
+    ip daddr { $HUB_IP, $EDGE_IP } meta l4proto udp drop
+  }
+}
+NFT
+done
+cat > "$WORK/tcpflags.py" <<'PY'
+import socket, struct, sys, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800)); s.bind((sys.argv[1], 0)); s.settimeout(0.5)
+port, end, seen, rst, udp = int(sys.argv[2]), time.time() + float(sys.argv[3]), 0, 0, 0
+while time.time() < end:
+    try: d = s.recv(65535)
+    except socket.timeout: continue
+    ihl = (d[0] & 15) * 4
+    if d[9] == 17: udp += 1
+    if d[9] != 6: continue
+    sp, dp = struct.unpack("!HH", d[ihl:ihl+4])
+    if port not in (sp, dp): continue
+    seen += 1
+    if d[ihl+13] & 4: rst += 1
+print(seen, rst, udp)
+PY
+ip netns exec $HUB python3 "$WORK/tcpflags.py" veth-hub 8447 6 > "$WORK/tcpflags.out" &
+flagspid=$!
+ok=
+for _ in $(seq 20); do ip netns exec $HUB ping -c 1 -W 1 "$(inner $EDGE nt-o3)" >/dev/null 2>&1 && { ok=1; break; }; done
+[ -n "$ok" ] || { tail -20 "$WORK/hub.log"; tail -20 "$WORK/edge.log"; fail "no ping through NeoObfs as TCP with UDP dropped"; }
+ip netns exec $HUB ping -c 20 -i 0.2 -W 2 "$(inner $EDGE nt-o3)" > "$WORK/ft.ping" || { cat "$WORK/ft.ping"; fail "ping through NeoObfs as TCP lost packets"; }
+wait $flagspid
+read segs rsts udps < "$WORK/tcpflags.out"
+[ "$segs" -ge 20 ] || fail "NeoObfs as TCP: only $segs TCP segments on port 8447"
+[ "$rsts" = 0 ] || fail "NeoObfs as TCP: $rsts resets on port 8447 (the kernel answered)"
+[ "$udps" = 0 ] || fail "NeoObfs as TCP: $udps UDP packets got past the drop"
+in_hub test o3 --duration 3s --pings 10 | tee "$WORK/fttest.txt"
+grep -q "Mbit/s\|Gbit/s" "$WORK/fttest.txt" || fail "no throughput through NeoObfs as TCP"
+kill "$(cat "$WORK/edge.pid")"; sleep 0.5
+start_edge
+ok=
+for _ in $(seq 20); do ip netns exec $HUB ping -c 1 -W 1 "$(inner $EDGE nt-o3)" >/dev/null 2>&1 && { ok=1; break; }; done
+[ -n "$ok" ] || fail "NeoObfs as TCP did not come back after the edge daemon restarted"
+for ns in $HUB $EDGE; do ip netns exec $ns nft delete table inet e2e_noudp; done
+in_hub tunnel remove o3 >/dev/null || fail "remove o3"
+hup 2
+pass "NeoObfs as TCP carries ping and a speed test with all UDP dropped, without a reset, and comes back after a restart"
 
 # 12b. TCP transport (user space): plain and with a stream cipher, a speed
 #      test through it, recovery when the far daemon restarts, and the
@@ -1144,6 +1205,155 @@ wait_for 120 sh -c "! ip -n $EDGE -o link show nt-ghost2 >/dev/null 2>&1" || fai
 ip -n $EDGE -o link show keep0 >/dev/null 2>&1 || fail "an interface outside NeoTunnel's names was removed"
 ip -n $EDGE link del keep0
 pass "untagged interfaces with NeoTunnel's names are removed (doctor at once, the service after a minute)"
+
+# 16h. Smart tunnel: the protocols are tested, the best becomes the active
+#      member and another a reserve, behind fixed addresses. A forward on it
+#      survives the active member failing, an open connection included.
+ip netns exec $EDGE python3 -m http.server 8099 --directory "$WORK/www" >/dev/null 2>&1 &
+out=$(in_hub smart new edge --name de --quick --forward 8099 --proto tcp 2>&1) || { echo "$out"; fail "smart new"; }
+grep -q "de → edge" <<<"$out" || { echo "$out"; fail "smart new printed no group"; }
+ip -n $HUB addr show dev nt-de | grep -q "10.76.0.1/32" || fail "smart: no fixed address on hub"
+wait_for 20 sh -c "ip -n $EDGE addr show dev nt-de 2>/dev/null | grep -q 10.76.0.2/32" || fail "smart: no fixed address on edge"
+wait_for 30 ip netns exec $HUB ping -c 1 -W 1 10.76.0.2 >/dev/null || fail "smart: ping on the fixed address"
+code=$(http_code http://198.18.0.1:8099/)
+[ "$code" = 200 ] || fail "smart: forward on the group ($code)"
+pass "smart tunnel made: fixed addresses on both ends, ping and a forward on them"
+via() { ip -n "$1" route get "$2" | grep -o 'dev [^ ]*' | cut -d' ' -f2; }
+active=$(via $HUB 10.76.0.2)
+in_hub smart set de --back-after 15 >/dev/null || fail "smart set"
+head -c 60000000 /dev/zero > "$WORK/www/big"
+ip netns exec $CLIENT curl -s --limit-rate 1500K -o /dev/null -w '%{http_code} %{size_download}' http://198.18.0.1:8099/big > "$WORK/big.out" 2>&1 &
+bigpid=$!
+sleep 3
+t0=$(date +%s%N)
+ip netns exec $HUB tc qdisc add dev "$active" root netem loss 100%
+wait_for 30 sh -c "[ \"\$(ip -n $HUB route get 10.76.0.2 | grep -o 'dev [^ ]*' | cut -d' ' -f2)\" != $active ]" || { tail -20 "$WORK/hub.log"; fail "smart: hub stayed on the failed $active"; }
+took=$(( ($(date +%s%N) - t0) / 1000000 ))
+[ "$took" -le 6000 ] || fail "smart: the switch took ${took} ms (want under 5 s)"
+wait_for 30 sh -c "[ \"\$(ip -n $EDGE route get 10.76.0.1 | grep -o 'dev [^ ]*' | cut -d' ' -f2)\" != $active ]" || fail "smart: edge stayed on the failed $active"
+code=$(http_code http://198.18.0.1:8099/)
+[ "$code" = 200 ] || fail "smart: forward after the switch ($code)"
+in_hub smart list | grep -q "reserve" || fail "smart list"
+in_hub smart show de | grep -q "\[down\]" || fail "smart show: no reason for the move"
+pass "smart tunnel moved off the failed member in ${took} ms on hub, and on edge; the forward works on the reserve"
+wait $bigpid || true
+[ "$(cat "$WORK/big.out")" = "200 60000000" ] || fail "smart: the open download broke in the switch: $(cat "$WORK/big.out")"
+pass "an open connection on the smart tunnel survived the switch"
+ip netns exec $HUB tc qdisc del dev "$active" root 2>/dev/null || true # the restart may have dropped it
+rm -f "$WORK/www/big"
+wait_for 90 sh -c "[ \"\$(ip -n $HUB route get 10.76.0.2 | grep -o 'dev [^ ]*' | cut -d' ' -f2)\" = $active ]" || fail "smart: did not go back to $active once it answered again"
+in_hub smart show de | grep -q "\[back\]" || fail "smart show: no back move"
+pass "smart tunnel went back to its first member after it answered for the wait set"
+
+# 16i. Gaming: the active member gets 30 ms slower; within a few minutes the
+#      group moves to the faster one, without a cut.
+in_hub smart set de --profile gaming >/dev/null || fail "smart set gaming"
+sleep 40
+active=$(via $HUB 10.76.0.2)
+ip netns exec $HUB tc qdisc add dev "$active" root netem delay 30ms
+ip netns exec $EDGE tc qdisc add dev "$active" root netem delay 30ms 2>/dev/null || true
+wait_for 240 sh -c "[ \"\$(ip -n $HUB route get 10.76.0.2 | grep -o 'dev [^ ]*' | cut -d' ' -f2)\" != $active ]" || { in_hub smart show de; fail "gaming: stayed on the slower $active"; }
+in_hub smart show de | grep -q "\[better\]" || { in_hub smart show de; fail "gaming: move without the ping reason"; }
+ip netns exec $HUB tc qdisc del dev "$active" root 2>/dev/null || true
+ip netns exec $EDGE tc qdisc del dev "$active" root 2>/dev/null || true
+pass "gaming smart tunnel moved to the member with the lower ping"
+
+# 16i2. Gaming copies each small UDP packet over a reserve too: a stream of
+#       them loses none while the active member dies, and the far end
+#       drops the second copies.
+sleep 5
+wait_for 30 ip netns exec $HUB nft list table ip neotunnel_dup >/dev/null || fail "gaming: no copy table on hub"
+wait_for 30 ip netns exec $EDGE nft list table ip neotunnel_dup >/dev/null || fail "gaming: no copy table on edge"
+cat > "$WORK/udprecv.py" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 9999)); s.settimeout(4)
+seen, dups = set(), 0
+try:
+    while True:
+        d, _ = s.recvfrom(2048)
+        n = int(d[:8])
+        if n in seen: dups += 1
+        seen.add(n)
+except socket.timeout:
+    pass
+print(len(seen), dups)
+PY
+cat > "$WORK/udpsend.py" <<'PY'
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for i in range(int(sys.argv[2])):
+    s.sendto(b"%08d" % i + b"x" * 192, (sys.argv[1], 9999)); time.sleep(0.02)
+PY
+ip netns exec $EDGE python3 "$WORK/udprecv.py" 10.76.0.2 > "$WORK/udp.out" &
+recvpid=$!
+sleep 1
+active=$(via $HUB 10.76.0.2)
+ip netns exec $HUB python3 "$WORK/udpsend.py" 10.76.0.2 400 &
+sendpid=$!
+sleep 3
+# Both members carry each packet so far: the far end dropped the second ones.
+# (The table is made again when the group moves, which clears the count.)
+ip netns exec $EDGE nft list table ip neotunnel_dup | grep -qE "counter packets [1-9]" || fail "gaming copies: the far end dropped no copies"
+ip netns exec $HUB tc qdisc add dev "$active" root netem loss 100%
+echo "NOTE gaming copies: $active killed at $(date +%T)"
+wait $sendpid
+wait $recvpid
+read got dups < "$WORK/udp.out"
+ip netns exec $HUB tc qdisc del dev "$active" root 2>/dev/null || true
+[ "$(via $HUB 10.76.0.2)" != "$active" ] || { echo "checked at $(date +%T)"; in_hub smart show de; fail "gaming: the group stayed on the dead $active"; }
+[ "$got" = 400 ] || { ip netns exec $HUB nft list table ip neotunnel_dup; fail "gaming copies: $got of 400 UDP packets arrived while $active died"; }
+[ "$dups" -le 4 ] || { ip netns exec $EDGE nft list table ip neotunnel_dup; fail "gaming copies: $dups second copies reached the program"; }
+pass "gaming smart tunnel: 400 of 400 small UDP packets arrived while the active member died, with no second copies"
+h=$(ls "$WORK"/hub/smart-history/de/*.jsonl 2>/dev/null | head -1)
+[ -n "$h" ] && grep -q "\"a\":\"" "$h" || fail "smart: no history written"
+api "$base/api/smart/de/history?range=24h" | grep -q "\"points\":\\[{" || fail "smart: the panel shows no history"
+api "$base/api/smart/de/history?range=24h" | grep -q "\"kind\":\"down\"" || fail "smart: the history misses the down move"
+pass "smart tunnel history: points every step, and the moves"
+in_hub smart set de --profile balanced >/dev/null
+sleep 3
+wait_for 30 sh -c "! ip netns exec $HUB nft list table ip neotunnel_dup >/dev/null 2>&1" || fail "copies left after the profile went back to balanced"
+
+# 16j. Rescue: every member stops; new ones are made from the candidates and
+#      the first that answers carries the traffic. The group keeps its
+#      reserve.
+olds=$(in_hub smart show de | grep -oE '^ +[0-9]+\. +[a-z0-9-]+' | awk '{print "nt-" $2}')
+t0=$(date +%s)
+for m in $olds; do ip netns exec $HUB tc qdisc add dev "$m" root netem loss 100%; done
+wait_for 60 sh -c "d=\$(ip -n $HUB route get 10.76.0.2 | grep -o 'dev [^ ]*' | cut -d' ' -f2); ! echo '$olds' | grep -qx \"\$d\"" || { tail -30 "$WORK/hub.log"; in_hub smart show de; fail "smart: no rescue"; }
+took=$(( $(date +%s) - t0 ))
+wait_for 30 ip netns exec $HUB ping -c 1 -W 1 10.76.0.2 >/dev/null || fail "smart: fixed address after the rescue"
+code=$(http_code http://198.18.0.1:8099/)
+[ "$code" = 200 ] || fail "smart: forward after the rescue ($code)"
+in_hub smart show de | grep -q "\[rescue\]" || fail "smart show: no rescue move"
+pass "rescue: with every member silent, a new one carried the traffic after ${took} s"
+for m in $olds; do ip netns exec $HUB tc qdisc del dev "$m" root 2>/dev/null || true; done
+wait_for 120 sh -c "[ \$(ip netns exec $HUB env NEOTUNNEL_DIR=$WORK/hub NO_COLOR=1 $BIN smart show de | grep -cE '^ +[0-9]+\. ') -eq 2 ]" || { in_hub smart show de; fail "smart: did not settle back on one reserve"; }
+pass "the group settled back on its active member and one reserve"
+in_hub smart rm de >/dev/null || fail "smart rm"
+ip -n $HUB link show nt-de >/dev/null 2>&1 && fail "smart: dummy left on hub"
+wait_for 20 sh -c "! ip -n $EDGE link show nt-de >/dev/null 2>&1" || fail "smart: dummy left on edge"
+in_hub tunnel list | grep -qE "\bde-[0-9]" && fail "smart: members left"
+pass "smart tunnel removed with its members on both ends"
+
+# 16j. Edge gets a new public IP and saves it: hub, its main server, hears
+#      of it and moves its tunnels there; the old IP can go.
+EDGE_IP2=192.0.2.12
+# Removing the first address of a subnet takes the others with it, unless
+# they are promoted.
+ip netns exec $EDGE sysctl -qw net.ipv4.conf.veth-edge.promote_secondaries=1
+ip -n $EDGE addr add $EDGE_IP2/24 dev veth-edge
+in_edge node --address $EDGE_IP2 >/dev/null || fail "edge: saving its new IP"
+grep -q "\"tell_address\": \"$EDGE_IP2\"" "$WORK/edge/state.json" || fail "edge did not keep its new IP to tell hub"
+wait_for 60 sh -c "ip netns exec $HUB env NEOTUNNEL_DIR=$WORK/hub NO_COLOR=1 $BIN peer list | grep -q '$EDGE_IP2'" || { tail -20 "$WORK/edge.log"; fail "hub did not hear of edge's new IP"; }
+grep -q "\"endpoint\": \"$EDGE_IP2\"" "$WORK/hub/state.json" || fail "hub's tunnels still dial edge's old IP"
+wait_for 20 sh -c "! grep -q tell_address $WORK/edge/state.json" || fail "edge keeps telling hub"
+ip -n $EDGE addr del $EDGE_IP/24 dev veth-edge
+wait_for 60 ip netns exec $HUB ping -c 1 -W 1 10.77.0.2 >/dev/null || { ip -n $HUB -d link show nt-t1; fail "t1 broken after edge moved to $EDGE_IP2"; }
+in_hub peer address edge 192.0.2.13 >/dev/null 2>&1 || fail "peer address"
+grep -q "\"endpoint\": \"192.0.2.13\"" "$WORK/hub/state.json" || fail "peer address did not move hub's tunnels"
+in_hub peer address edge $EDGE_IP2 >/dev/null 2>&1 || fail "peer address back"
+pass "edge moved to a new IP: hub heard of it by itself and its tunnels work on the new one; peer address sets one by hand"
 
 # 17. Uninstall from the command line removes everything, the program too.
 kill "$(cat "$WORK/edge.pid")"; sleep 0.5

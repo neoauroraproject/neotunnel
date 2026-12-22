@@ -42,6 +42,10 @@ func Build(st *config.State, fs []config.Forward, links []Link) (Ruleset, []erro
 	for _, t := range ts {
 		byName[t.Name] = t
 	}
+	groups := map[string]config.Smart{}
+	for _, g := range st.SmartGroups() {
+		groups[g.Name] = g
+	}
 	for _, f := range fs {
 		if a, ok := account(f); ok {
 			rs.Accounts = append(rs.Accounts, a)
@@ -51,6 +55,24 @@ func Build(st *config.State, fs []config.Forward, links []Link) (Ruleset, []erro
 					rs.Plans = append(rs.Plans, pl)
 				}
 			}
+		}
+		if g, ok := groups[f.Tunnel]; ok {
+			r, err := smartRule(st, f, g, ifByTunnel, lanes)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("forward %s on %s: %w", f.Ports, f.Tunnel, err))
+				continue
+			}
+			if f.ModeOf() == config.ForwardProxy {
+				specs, err := relays(st, f, r.Proto, r.Target)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("forward %s on %s: %w", f.Ports, f.Tunnel, err))
+					continue
+				}
+				rs.Relays = append(rs.Relays, specs...)
+				continue
+			}
+			rs.Rules = append(rs.Rules, r)
+			continue
 		}
 		t, ok := byName[f.Tunnel]
 		if ok && f.RelaysOn(t) {
@@ -137,7 +159,11 @@ func Build(st *config.State, fs []config.Forward, links []Link) (Ruleset, []erro
 		rs.Rules = append(rs.Rules, Rule{Iface: iface, Lanes: lanes[f.Tunnel], Proto: ps, Ports: ports, Target: dest, To: f.To,
 			Transparent: f.ModeOf() == config.ForwardTransparent, Mark: mark, Key: f.Proto + "/" + f.Ports})
 	}
-	rs.Inner = innerNets(ts)
+	inner := ts
+	for _, g := range groups {
+		inner = append(inner, config.Tunnel{Net4: g.Net4})
+	}
+	rs.Inner = innerNets(inner)
 	for _, name := range st.ReturnPaths() {
 		if iface, up := ifByTunnel[name]; up {
 			rs.Returns = append(rs.Returns, Return{Iface: iface, Lanes: lanes[name], Mark: ReturnMark(name)})
@@ -154,6 +180,47 @@ func Build(st *config.State, fs []config.Forward, links []Link) (Ruleset, []erro
 		}
 	}
 	return rs, errs
+}
+
+// smartRule is the DNAT rule of f, a nat forward on smart tunnel g: to the
+// far server's fixed address, leaving from this one's on any member.
+func smartRule(st *config.State, f config.Forward, g config.Smart, ifByTunnel map[string]string, lanes map[string][]string) (Rule, error) {
+	side, ok := g.SideOf(st.Self)
+	if !ok {
+		return Rule{}, fmt.Errorf("this server is not in smart tunnel %s", g.Name)
+	}
+	mine, ok1 := g.Addr(side)
+	far, ok2 := g.Addr(1 - side)
+	if !ok1 || !ok2 {
+		return Rule{}, fmt.Errorf("smart tunnel %s has no fixed addresses", g.Name)
+	}
+	if m := f.ModeOf(); m != config.ForwardNAT && m != config.ForwardProxy {
+		return Rule{}, fmt.Errorf("a smart tunnel carries nat and proxy forwards for now, not %s", m)
+	}
+	// Every member, up or not: the rule stays the same while one restarts.
+	var ifs []string
+	up := false
+	for _, m := range g.Members {
+		i, ok := ifByTunnel[m]
+		if !ok {
+			i = instance.Current().IfPrefix + m
+		}
+		up = up || ok
+		ifs = append(ifs, i)
+		ifs = append(ifs, lanes[m]...)
+	}
+	if !up {
+		return Rule{}, fmt.Errorf("none of smart tunnel %s's members runs here", g.Name)
+	}
+	ports, err := ParsePorts(f.Ports)
+	if err != nil {
+		return Rule{}, err
+	}
+	ps, err := protos(f.Proto)
+	if err != nil {
+		return Rule{}, err
+	}
+	return Rule{Iface: ifs[0], Lanes: ifs[1:], Proto: ps, Ports: ports, Target: far, To: f.To, Key: f.Proto + "/" + f.Ports, SNAT: mine}, nil
 }
 
 // publicTarget is the far server's public address for f, a forward on t
@@ -241,7 +308,10 @@ func FetchScript(fr *FetchRedirect) string {
 	// The daemon's own direct connections, the loopback, the tunnels and
 	// this server's or private networks' addresses are never downloads.
 	fmt.Fprintf(&b, "    meta mark 0x%08x return\n", relay.FetchMark)
-	b.WriteString("    oifname { \"lo\", \"" + ifGlob + "\" } return\n")
+	// Apart: an older nft refuses a wildcard inside a set ("Byteorder
+	// mismatch").
+	b.WriteString("    oifname \"lo\" return\n")
+	b.WriteString("    oifname \"" + ifGlob + "\" return\n")
 	b.WriteString("    fib daddr type local return\n")
 	b.WriteString("    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } return\n")
 	b.WriteString("    ip6 daddr { ::1, fc00::/7, fe80::/10, ff00::/8 } return\n")
@@ -368,8 +438,25 @@ func Script(rs Ruleset) string {
 		b.WriteString("  }\n")
 	}
 	b.WriteString("  chain postrouting {\n    type nat hook postrouting priority srcnat; policy accept;\n")
+	// Smart tunnels' forwards first: they leave from the fixed address,
+	// not the member's own, so a switch doesn't break them.
+	snat := map[string]bool{}
+	for _, r := range rs.Rules {
+		if !r.SNAT.IsValid() {
+			continue
+		}
+		fam, nat, _ := r.dnat()
+		line := fmt.Sprintf("    meta nfproto %s oifname %s %s daddr %s ct status dnat snat %s to %s\n", fam, ifMatch(r.Iface, r.Lanes), nat, r.Target, nat, r.SNAT)
+		if !snat[line] {
+			snat[line] = true
+			b.WriteString(line)
+		}
+	}
 	seen := map[string]bool{}
 	for _, r := range rs.Rules {
+		if r.SNAT.IsValid() {
+			continue
+		}
 		if seen[r.Iface] {
 			continue
 		}
@@ -538,9 +625,16 @@ func CarrierScript(cs []Protect) string {
 			if c.Remote.Is6() {
 				fam = "ip6"
 			}
-			if c.Port != 0 {
+			switch {
+			case c.FakeTCP && ch[0] == "from_far":
+				// NeoObfs has them from its packet socket already; the
+				// kernel's TCP would answer with a reset.
+				fmt.Fprintf(&b, "    %s %s %s tcp dport %d drop\n", fam, ch[2], c.Remote, c.Port)
+			case c.FakeTCP:
+				fmt.Fprintf(&b, "    %s %s %s tcp dport %d notrack\n", fam, ch[2], c.Remote, c.Port)
+			case c.Port != 0:
 				fmt.Fprintf(&b, "    %s %s %s udp dport %d notrack\n", fam, ch[2], c.Remote, c.Port)
-			} else {
+			default:
 				fmt.Fprintf(&b, "    %s %s %s meta l4proto %d notrack\n", fam, ch[2], c.Remote, c.Proto)
 			}
 		}

@@ -23,6 +23,7 @@ import (
 	"neotunnel/internal/forward"
 	"neotunnel/internal/identity"
 	"neotunnel/internal/instance"
+	"neotunnel/internal/portowner"
 	"neotunnel/internal/service"
 	"neotunnel/internal/traffic"
 )
@@ -263,6 +264,13 @@ func RemovePeer(name string) (Change, error) {
 			}
 		}
 		removeTunnels(s, drop)
+		var gs []string
+		for _, g := range s.Smart {
+			if _, ok := g.SideOf(name); ok {
+				gs = append(gs, g.Name)
+			}
+		}
+		removeSmart(s, gs)
 		return nil
 	})
 	if err == nil && peer.Paired() && left != nil {
@@ -335,6 +343,9 @@ func (r *ForwardRequest) check(st *config.State) error {
 	if err := config.ValidForwardMode(r.Mode, r.ProxyVersion, r.Proto); err != nil {
 		return err
 	}
+	if g, ok := st.SmartGroup(r.Tunnel); ok {
+		return checkSmartForward(st, r, *g)
+	}
 	t, ok := st.Tunnel(r.Tunnel)
 	if !ok {
 		return fmt.Errorf("unknown tunnel %q", r.Tunnel)
@@ -366,6 +377,9 @@ func (r *ForwardRequest) check(st *config.State) error {
 	// A tunnel to another NeoTunnel server on one of the ports moves off
 	// it afterwards (afterForward); one to a router can't.
 	if err := routerPortHit(st, r.Proto, r.Ports); err != nil {
+		return err
+	}
+	if err := checkListeners(st, *r, *t); err != nil {
 		return err
 	}
 	if r.Mode == config.ForwardSocks {
@@ -456,6 +470,55 @@ func checkOwnPorts(st *config.State, r ForwardRequest, t config.Tunnel) error {
 		}
 		if slices.Contains(far, to) {
 			return fmt.Errorf("port %d is where tunnel %s itself listens on %s: the forward would reach the tunnel, not your service there; choose another target port", to, t.Name, t.Sides[1-me].Node)
+		}
+	}
+	return nil
+}
+
+// checkListeners stops a forward that listens on this server itself (relay,
+// proxy and socks modes, and any forward over a connection tunnel) on a
+// port another program here already listens on: its listener could not
+// start. A port one of this server's forwards has already is NeoTunnel's
+// own listener, not another program's.
+func checkListeners(st *config.State, r ForwardRequest, t config.Tunnel) error {
+	m := r.Mode
+	if m != config.ForwardRelay && m != config.ForwardSocks && m != config.ForwardProxy && !t.IsStream() {
+		return nil
+	}
+	held := map[string]bool{}
+	for _, k := range st.OtherListeners() {
+		held[k] = true
+	}
+	ours := map[int]bool{}
+	for _, f := range st.Forwards {
+		if f.Node == st.Self {
+			for p := range expand(f.Ports) {
+				ours[p] = true
+			}
+		}
+	}
+	protos := []string{"tcp"}
+	if m == config.ForwardProxy && r.Proto != "tcp" {
+		protos = []string{"tcp", "udp"}
+		if r.Proto == "udp" {
+			protos = []string{"udp"}
+		}
+	}
+	for p := range expand(r.Ports) {
+		if ours[p] {
+			continue
+		}
+		for _, pr := range protos {
+			k := config.PortKey(pr, uint16(p))
+			if !held[k] && !held[k+config.LoopbackSuffix] {
+				continue
+			}
+			who := portowner.Describe(pr, uint16(p))
+			if who == "" {
+				who = "another program"
+			}
+			return fmt.Errorf("%s port %d on this server is already used by %s: in %s mode this server itself listens on the port (the far server only connects to its own), so stop that program here or forward another port",
+				strings.ToUpper(pr), p, who, m)
 		}
 	}
 	return nil
@@ -556,13 +619,14 @@ func AddForward(r ForwardRequest) (Change, error) {
 	if err := r.check(st); err != nil {
 		return Change{}, err
 	}
-	t, _ := st.Tunnel(r.Tunnel)
-	_, ch, err := Commit(st.PeersOf(*t), func(s *config.State) error {
-		t, ok := s.Tunnel(r.Tunnel)
-		if !ok {
-			return fmt.Errorf("unknown tunnel %q", r.Tunnel)
+	_, ch, err := Commit(pathPeers(st, r.Tunnel), func(s *config.State) error {
+		if _, ok := s.SmartGroup(r.Tunnel); !ok {
+			t, ok := s.Tunnel(r.Tunnel)
+			if !ok {
+				return fmt.Errorf("unknown tunnel %q", r.Tunnel)
+			}
+			relaySecret(s, t, r.Mode)
 		}
-		relaySecret(s, t, r.Mode)
 		for _, n := range r.Backups {
 			if b, ok := s.Tunnel(n); ok {
 				relaySecret(s, b, r.Mode)
@@ -601,8 +665,7 @@ func UpdateForward(r ForwardRequest) (Change, error) {
 	if err := r.check(st); err != nil {
 		return Change{}, err
 	}
-	t, _ := st.Tunnel(r.Tunnel)
-	peers := st.PeersOf(*t)
+	peers := pathPeers(st, r.Tunnel)
 	if was, ok := st.Tunnel(r.WasTunnel); ok && r.WasTunnel != r.Tunnel {
 		// The old far end drops what it kept for the forward (its return path).
 		for _, p := range st.PeersOf(*was) {
@@ -745,11 +808,7 @@ func RemoveForward(tunnel, ports string) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
-	var peers []string
-	if t, ok := st.Tunnel(tunnel); ok {
-		peers = st.PeersOf(*t)
-	}
-	_, ch, err := Commit(peers, func(s *config.State) error {
+	_, ch, err := Commit(pathPeers(st, tunnel), func(s *config.State) error {
 		var fs []config.Forward
 		found := false
 		for _, f := range s.Forwards {
@@ -878,6 +937,7 @@ func peerConfig(s *config.State, peer string) string {
 	b, _ := json.Marshal(struct {
 		T []config.Tunnel
 		F []config.Forward
-	}{ts, fs})
+		S []config.Smart
+	}{ts, fs, s.ForPeerSmart(peer)})
 	return string(b)
 }

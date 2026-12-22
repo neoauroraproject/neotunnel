@@ -28,7 +28,7 @@ func settingsFlags(f *pflag.FlagSet, s *manage.Settings) {
 	f.BoolVar(&s.NoDF, "no-pmtud", false, "turn path MTU discovery off (nopmtudisc): outer packets don't set DF themselves, so the path may fragment them (SIT, IPIP, GRE, GRETAP, EoIP over IPv4)")
 	f.BoolVar(&s.IgnoreDF, "ignore-df", false, "with --no-pmtud on GRE and GRETAP over IPv4: fragment oversized packets even when the inner packet sets DF")
 	f.IntVar(&s.Padding, "padding", 0, "NeoObfs: up to this many random padding bytes per packet (0-255)")
-	f.StringVar(&s.Carrier, "carrier", "", "NeoObfs: how its packets travel: udp (default) or dns, as DNS queries to the far end's port 53, for paths that cut every other flow after a few packets")
+	f.StringVar(&s.Carrier, "carrier", "", "NeoObfs: how its packets travel: udp (default); dns, as DNS queries to the far end's port 53, for paths that cut every other flow after a few packets; or faketcp, inside what looks like one TCP connection on the tunnel's port, for paths that block or slow down UDP (Linux, both ends v1.0+)")
 	f.StringVar(&s.FEC, "fec", "", "NeoObfs: follow every K packets with M parity packets (K:M, e.g. 10:5), so the far end rebuilds up to M lost of each K without waiting; for paths that lose packets")
 	f.IntVar(&s.Keepalive, "keepalive", 0, "WireGuard/NeoObfs keepalive in seconds (-1 = off, default 25)")
 	f.StringVar(&s.PeerKey, "peer-key", "", "WireGuard: the far end's public key, when it keeps a key of its own (without it a router takes the key in 'neotunnel tunnel mikrotik')")

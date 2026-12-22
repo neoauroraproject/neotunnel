@@ -150,6 +150,20 @@ func innerBases(remote string, port int) []string {
 	return out
 }
 
+// PreferPublic makes p's public address the first route to it: after a
+// change of either end's IP the tunnels between them are broken until both
+// have the new configuration, and their inner addresses (tried first, or
+// the last that worked) would only time out.
+func PreferPublic(p config.Peer) {
+	port := p.AgentPort
+	if port == 0 {
+		port = DefaultPort
+	}
+	if p.PublicKey != "" && p.Address != "" {
+		lastGood.Store(p.PublicKey, route{base: "https://" + net.JoinHostPort(p.Address, strconv.Itoa(port))})
+	}
+}
+
 // ToPeer connects to a paired peer as its master.
 func ToPeer(id *identity.Identity, p config.Peer) (*Client, error) {
 	return ToPeerFor(id, p, 30*time.Second)
@@ -329,8 +343,28 @@ func Register(ctx context.Context, id *identity.Identity, m *config.Managed) err
 	return c.do(ctx, "POST", "/v1/register", RegisterRequest{
 		Token: m.EnrollToken, Name: m.Self, Version: version.Version, Arch: version.Arch(),
 		AgentPort: listenPort(), Revision: m.Revision,
-		ObfsAES: true, ObfsCarrier: true, StreamTunnels: true, StreamTests: true, StreamFallback: true,
+		ObfsAES: true, ObfsCarrier: true, StreamTunnels: true, StreamTests: true, StreamFallback: true, SmartTunnels: true, ObfsFakeTCP: true,
 	}, nil, nil)
+}
+
+// TellAddress tells master m this node's public IP is now address, so it
+// moves the tunnels it set up here. Masters older than this call answer
+// ErrUnsupported.
+func TellAddress(ctx context.Context, id *identity.Identity, m *config.Managed, address string) error {
+	port := DefaultPort
+	if _, p, err := net.SplitHostPort(m.Master.Address); err == nil {
+		if n, err := strconv.Atoi(p); err == nil {
+			port = n
+		}
+	}
+	// The public address first: the tunnels to the master still use this
+	// server's old IP, which may be gone.
+	bases := append([]string{"https://" + m.Master.Address}, innerBases(m.Master.Name, port)...)
+	c, err := newClient(id, bases, m.Master.PublicKey, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, "POST", "/v1/peer/address", PeerAddressRequest{Address: address}, nil, nil)
 }
 
 // listenPort is this node's own agent port, which its master dials.

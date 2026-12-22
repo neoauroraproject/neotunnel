@@ -121,6 +121,9 @@ type Instance struct {
 	BenchNet6 string `json:"bench_net6"`
 	CheckNet4 string `json:"check_net4"`
 	CheckNet6 string `json:"check_net6"`
+	// SmartPool4 is where smart tunnels' fixed addresses come from: a /30
+	// per group, that stays while its members change (see config.Smart).
+	SmartPool4 string `json:"smart_pool4"`
 }
 
 // Named reports whether this is a named (not the default) instance.
@@ -144,7 +147,7 @@ func (i *Instance) Tables() []string {
 }
 
 // TableSuffixes are the instance's nftables tables after its prefix.
-var TableSuffixes = []string{"", "fetch", "ipsec", "raw", "seen", "plans", "guard"}
+var TableSuffixes = []string{"", "fetch", "ipsec", "raw", "seen", "plans", "guard", "dup"}
 
 // IfGlob and BenchGlob are the nftables wildcards of the instance's
 // interfaces ("nt-*").
@@ -200,6 +203,7 @@ func Default() *Instance {
 		WGPort: 51820, ObfsPort: 30443, TCPPort: 31443,
 		Pool4: "10.77.0.0/16", Pool172: "172.27.0.0/16", Pool192: "192.168.77.0/24", Pool100: "100.77.0.0/16",
 		BenchNet4: "10.78.%d.0/30", BenchNet6: "fd4e:5400:%x::/64", CheckNet4: "10.79.%d.0/30", CheckNet6: "fd4e:5700:%x::/64",
+		SmartPool4: "10.76.0.0/16",
 	}
 }
 
@@ -350,6 +354,8 @@ func Derive(name, prefix string, slot int) (*Instance, error) {
 		BenchNet6: fmt.Sprintf("fd4e:%02x00:%%x::/64", class&0xff),
 		CheckNet4: fmt.Sprintf("10.%d.%%d.0/30", 180+slot),
 		CheckNet6: fmt.Sprintf("fd4e:%02x00:%%x::/64", (class+3)&0xff),
+		// A quarter of one of 10.120-129, which nothing else takes.
+		SmartPool4: fmt.Sprintf("10.%d.%d.0/18", 120+slot/4, (slot%4)*64),
 	}, nil
 }
 

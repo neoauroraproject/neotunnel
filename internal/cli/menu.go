@@ -168,6 +168,7 @@ func (s *session) main() {
 		items := []item{
 			{"Create a tunnel", "6to4, IPIP, GRE, VXLAN… optionally on its own UDP port", false},
 			{"Tunnels", fmt.Sprintf("%d · details, speed test, port forward, remove", len(visible(st))), false},
+			{"Smart tunnels", smartLine(st), false},
 			{"Destination servers", fmt.Sprintf("%d · add, connect command, sync, compare speeds", len(st.Peers)), false},
 			{"Port forwarding", fmt.Sprintf("%d · send ports of this server through a tunnel", len(st.Forwards)), false},
 			{"Speed test", "one tunnel, or compare every tunnel kind", false},
@@ -189,24 +190,26 @@ func (s *session) main() {
 		case 1:
 			s.tunnels()
 		case 2:
-			s.servers()
+			s.smartTunnels()
 		case 3:
-			s.forwards()
+			s.servers()
 		case 4:
-			s.speed()
+			s.forwards()
 		case 5:
-			s.page("Live traffic", showTraffic)
+			s.speed()
 		case 6:
-			s.masters()
+			s.page("Live traffic", showTraffic)
 		case 7:
-			s.neoexit()
+			s.masters()
 		case 8:
-			s.panel()
+			s.neoexit()
 		case 9:
-			s.system()
+			s.panel()
 		case 10:
-			s.update()
+			s.system()
 		case 11:
+			s.update()
+		case 12:
 			if s.uninstall() {
 				return
 			}
@@ -382,12 +385,13 @@ func (s *session) createTunnel(peer string) {
 			{"Encrypt (IPsec)", "AES-GCM in the kernel, keys from the tunnel secret", false},
 			{"Obfuscate (NeoObfs)", "encrypted UDP that looks like random noise; needs a port", false},
 			{"Obfuscate as DNS", "NeoObfs packets sent as DNS queries to port 53, for paths that cut other flows", false},
+			{"Obfuscate as TCP", "NeoObfs packets inside what looks like one TCP connection, for paths that block or slow down UDP", false},
 		}
-		dnsAt := 3
+		dnsAt, fakeAt := 3, 4
 		if mode.TCP {
 			// The TCP transport seals its own frames; NeoObfs is UDP.
 			choices = choices[:2]
-			dnsAt = -3
+			dnsAt, fakeAt = -3, -4
 			choices[1] = item{"Encrypt", "AES-GCM on the TCP stream, keys from the tunnel secret", false}
 			def = min(def, 1)
 		}
@@ -427,6 +431,9 @@ func (s *session) createTunnel(peer string) {
 		case dnsAt:
 			req.Obfs, req.Padding, req.Carrier = true, d.Padding, config.CarrierDNS
 			done = append(done, "protection   NeoObfs as DNS")
+		case fakeAt:
+			req.Obfs, req.Padding, req.Carrier = true, d.Padding, config.CarrierFakeTCP
+			done = append(done, "protection   NeoObfs as TCP")
 		default:
 			done = append(done, "protection   none")
 		}
@@ -474,6 +481,8 @@ func (s *session) createTunnel(peer string) {
 	switch {
 	case req.Carrier == config.CarrierDNS:
 		portQ = "UDP port the DNS queries go to (empty = 53)"
+	case req.Carrier == config.CarrierFakeTCP:
+		portQ = "TCP port for NeoObfs as TCP (empty = a free one; 443 looks like HTTPS if X-UI isn't on it)"
 	case req.Obfs:
 		portQ = "UDP port for NeoObfs (empty = a free port)"
 	case req.WireGuard:
@@ -495,12 +504,12 @@ func (s *session) createTunnel(peer string) {
 	if port != "" {
 		n, _ := strconv.Atoi(port)
 		req.Port = uint16(n)
-		if mode.TCP {
+		if mode.TCP || req.Carrier == config.CarrierFakeTCP {
 			done = append(done, "tcp port     "+port)
 		} else {
 			done = append(done, "udp port     "+port)
 		}
-	} else if mode.TCP {
+	} else if mode.TCP || req.Carrier == config.CarrierFakeTCP {
 		done = append(done, "tcp port     automatic")
 	} else {
 		done = append(done, "udp port     none (native protocol)")
@@ -604,12 +613,70 @@ func (s *session) tunnels() {
 			return
 		}
 		ts := visible(st)
+		// With tunnels to several servers, pick the server first: each one's
+		// tunnels on a screen of their own keep the lists short.
+		var dests []string
+		count := map[string]int{}
+		for _, t := range ts {
+			d := farName(st, t)
+			if count[d] == 0 {
+				dests = append(dests, d)
+			}
+			count[d]++
+		}
+		if len(dests) < 2 || len(ts) <= 6 {
+			s.tunnelList(st, "")
+			return
+		}
+		var items []item
+		for _, d := range dests {
+			up := 0
+			for _, t := range ts {
+				if farName(st, t) == d && engine.State(engine.Ifname(t.Name)).Up {
+					up++
+				}
+			}
+			items = append(items, item{flagOf(st, d) + d, fmt.Sprintf("%d tunnel(s) · %d up", count[d], up), false})
+		}
+		items = append(items, item{"All tunnels", fmt.Sprintf("%d", len(ts)), false}, item{"+ Create a tunnel", "", false})
+		sel = s.choose("Tunnels · by server", items, sel)
+		switch {
+		case s.quit || sel < 0:
+			return
+		case sel == len(dests):
+			s.tunnelList(st, "")
+		case sel == len(dests)+1:
+			s.createTunnel("")
+		default:
+			s.tunnelList(st, dests[sel])
+		}
+		if s.quit {
+			return
+		}
+	}
+}
+
+// tunnelList lists the tunnels to one server (dest, as farName names it;
+// "" = all of them).
+func (s *session) tunnelList(st *config.State, dest string) {
+	sel := 0
+	for {
+		var ts []config.Tunnel
+		for _, t := range visible(st) {
+			if dest == "" || farName(st, t) == dest {
+				ts = append(ts, t)
+			}
+		}
 		var items []item
 		for _, t := range ts {
-			items = append(items, tunnelItem(st, t))
+			items = append(items, tunnelItem(st, t, dest == ""))
 		}
 		items = append(items, item{"+ Create a tunnel", "", false})
-		sel = s.choose("Tunnels", items, sel)
+		title := "Tunnels"
+		if dest != "" {
+			title = "Tunnels · " + flagOf(st, dest) + dest
+		}
+		sel = s.choose(title, items, sel)
 		if s.quit {
 			return
 		}
@@ -621,10 +688,27 @@ func (s *session) tunnels() {
 		default:
 			s.tunnelActions(ts[sel].Name)
 		}
+		var err error
+		if st, err = loadNode(); err != nil {
+			return
+		}
 	}
 }
 
-func tunnelItem(st *config.State, t config.Tunnel) item {
+// flagOf is "[DE] " for a server (by its shown name) whose country is
+// known, else "".
+func flagOf(st *config.State, shownName string) string {
+	for _, p := range st.Peers {
+		if shown(p.Label, p.Name) == shownName && p.Flag() != "" {
+			return "[" + p.Flag() + "] "
+		}
+	}
+	return ""
+}
+
+// tunnelItem is a tunnel's line in a list; to says where it goes unless
+// the list is of one server's tunnels already.
+func tunnelItem(st *config.State, t config.Tunnel, to bool) item {
 	state := "down"
 	if engine.State(engine.Ifname(t.Name)).Up {
 		state = "up"
@@ -633,7 +717,11 @@ func tunnelItem(st *config.State, t config.Tunnel) item {
 	if kind == "" {
 		kind = string(t.Kind)
 	}
-	hint := fmt.Sprintf("%s → %s · %s", kind, farName(st, t), state)
+	far := farName(st, t)
+	hint := fmt.Sprintf("%s → %s%s · %s", kind, flagOf(st, far), far, state)
+	if !to {
+		hint = kind + " · " + state
+	}
 	if p := stackPort(st, t); p != 0 {
 		hint += fmt.Sprintf(" · udp %d", p)
 	}
@@ -702,8 +790,11 @@ func (s *session) obfsOptions(name string) {
 		}
 		set, port := manage.SettingsOf(st, name)
 		carrier, fec := "UDP", "off"
-		if set.Carrier == config.CarrierDNS {
+		switch set.Carrier {
+		case config.CarrierDNS:
 			carrier = "DNS queries"
+		case config.CarrierFakeTCP:
+			carrier = "TCP segments"
 		}
 		if set.FEC != "" {
 			fec = set.FEC + " (data:parity)"
@@ -721,17 +812,18 @@ func (s *session) obfsOptions(name string) {
 			c := s.choose("Carrier of "+name, []item{
 				{"UDP", "plain NeoObfs datagrams, the fastest", false},
 				{"DNS queries", "each packet a DNS query to port 53: for paths that cut other UDP and TCP flows after a few packets", false},
-			}, map[bool]int{false: 0, true: 1}[set.Carrier == config.CarrierDNS])
+				{"TCP segments", "each packet in a segment of what looks like one TCP connection: for paths that block or slow down UDP", false},
+			}, map[string]int{"": 0, config.CarrierDNS: 1, config.CarrierFakeTCP: 2}[set.Carrier])
 			if c < 0 {
 				continue
 			}
-			next.Carrier = []string{"", config.CarrierDNS}[c]
+			next.Carrier = []string{"", config.CarrierDNS, config.CarrierFakeTCP}[c]
 			if next.Carrier == set.Carrier {
 				continue
 			}
 			if next.Carrier == config.CarrierDNS && port != config.DNSPort {
 				nport = config.DNSPort
-			} else if next.Carrier == "" && port == config.DNSPort {
+			} else if next.Carrier != config.CarrierDNS && port == config.DNSPort {
 				peer := ""
 				if b, ok := st.Tunnel(manage.Stack(st, name)[0]); ok && b != nil {
 					peer = b.Sides[1].Node
@@ -809,8 +901,11 @@ func (s *session) tunnelActions(name string) {
 		obfsHint, isObfs := "for NeoObfs tunnels", bottom != nil && bottom.Kind == config.KindObfs
 		if isObfs {
 			obfsHint = "UDP"
-			if bottom.Carrier == config.CarrierDNS {
+			switch bottom.Carrier {
+			case config.CarrierDNS:
 				obfsHint = "DNS"
+			case config.CarrierFakeTCP:
+				obfsHint = "TCP"
 			}
 			if bottom.FEC != "" {
 				obfsHint += " · FEC " + bottom.FEC
@@ -1103,7 +1198,7 @@ func (s *session) forwards() {
 			}
 			items := make([]item, len(local))
 			for i, t := range local {
-				items[i] = tunnelItem(st, t)
+				items[i] = tunnelItem(st, t, true)
 			}
 			if c := s.choose("Forward ports · through which tunnel?", items, 0); c >= 0 {
 				s.addForward(local[c].Name)
@@ -1199,7 +1294,7 @@ func (s *session) forwardActions(tunnel, ports string) {
 			items := make([]item, len(local))
 			at := 0
 			for i, t := range local {
-				items[i] = tunnelItem(st, t)
+				items[i] = tunnelItem(st, t, true)
 				if t.Name == f.Tunnel {
 					at = i
 				}
@@ -1294,7 +1389,7 @@ func (s *session) speed() {
 			}
 			items := make([]item, len(local))
 			for i, t := range local {
-				items[i] = tunnelItem(st, t)
+				items[i] = tunnelItem(st, t, true)
 			}
 			if c := s.choose("Test which tunnel?", items, 0); c >= 0 {
 				name := local[c].Name

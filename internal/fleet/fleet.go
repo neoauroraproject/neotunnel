@@ -41,7 +41,7 @@ func Push(ctx context.Context, id *identity.Identity, st *config.State, peer str
 	// While a safe change waits for confirmation, the peer holds on to what
 	// it ran before and puts it back unless the change is confirmed.
 	hold, secs := safe.HoldFor(time.Now())
-	resp, err := c.Apply(ctx, agent.ApplyRequest{Revision: st.Revision, Tunnels: ts, Forwards: fs, Hold: hold, HoldSeconds: secs, Master: agentAddress(st)})
+	resp, err := c.Apply(ctx, agent.ApplyRequest{Revision: st.Revision, Tunnels: ts, Forwards: fs, Smart: st.ForPeerSmart(peer), Hold: hold, HoldSeconds: secs, Master: agentAddress(st)})
 	if err != nil {
 		return resp, err
 	}
@@ -237,9 +237,13 @@ func Refresh(ctx context.Context, id *identity.Identity, st *config.State, peer 
 			}
 			p.ObfsAES = s.ObfsAES
 			p.ObfsCarrier = s.ObfsCarrier
+			if s.Country != "" {
+				p.Country = s.Country
+			}
 			p.StreamTunnels = s.StreamTunnels
 			p.StreamTests = s.StreamTests
 			p.StreamFallback = s.StreamFallback
+			p.SmartTunnels, p.ObfsFakeTCP = s.SmartTunnels, s.ObfsFakeTCP
 			p.RolledBack = s.RolledBack
 		}
 		return nil

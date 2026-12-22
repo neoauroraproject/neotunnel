@@ -245,7 +245,7 @@
   const S = {
     authed: true, ov: null, rates: {}, live: true, traffic: {}, system: null,
     route: location.hash.slice(2) || "dashboard",
-    nx: { list: null, sel: null, tab: "overview", st: {}, err: {}, busy: {}, login: {}, form: null, svc: "", mx: { text: "", smart: false, cats: {}, out: null, err: "" } },
+    nx: { list: null, sel: null, tab: "overview", st: {}, err: {}, busy: {}, login: {}, form: null, svc: "", mx: { text: "", smart: false, cats: {}, out: null, err: "" }, rt: {}, rtHit: "", rtOut: null, ri: -1, px: "", t: { host: "", port: "", network: "tcp", proxy: "main" }, q: { text: "", target: "", err: "" }, dnsOut: null, insp: {}, folds: {} },
     theme: store("nt-theme") || "dark",
     modal: null, wiz: null, form: {}, drawer: null,
     open: null, tset: {}, edit: false, fwdEdit: {},
@@ -433,6 +433,11 @@
   const tname = (t) => t.label || t.name;
   const plabel = (p) => p.label || p.name;
   const nodeName = () => S.ov.node.label || S.ov.node.name;
+  // A country's flag: the emoji from its two letters, except on Windows,
+  // whose fonts draw those as letters, so it gets a small code tag instead.
+  const winFlags = /Windows/.test(navigator.userAgent);
+  const flag = (cc) => !cc ? "" : winFlags ? html`<span class="flag cc" title="${cc}">${cc}</span>`
+    : html`<span class="flag" title="${cc}" role="img" aria-label="${cc}">${String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65))}</span>`;
   const pname = (name) => { if (!name) return ""; const p = peer(name); return p ? plabel(p) : S.ov && name === S.ov.node.name ? nodeName() : name; };
   const tlabel = (name) => { const t = tunnel(name); return t ? tname(t) : name; };
   const status = (t) => {
@@ -492,6 +497,11 @@
       if (v != null && el.textContent !== v) el.textContent = v;
     }
     const lv = $(".live"); if (lv) lv.classList.toggle("off", !S.live);
+    for (const el of $$("[data-flow]")) {
+      const fs = (S.ov && S.ov.forwards) || [], keys = el.dataset.flow.split(",");
+      const bps = fs.filter((f) => keys.includes(fwdKey(f))).reduce((a, f) => { const r = prate(f); return a + r.rx + r.tx; }, 0);
+      const v = String(flowLevel(bps)); if (el.dataset.fl !== v) el.dataset.fl = v;
+    }
   }
 
   // ---------- views ----------
@@ -509,6 +519,7 @@
     markSensitive(app);
     drawModal();
     wireCharts();
+    if (S.tq) applyTq();
   }
 
   function viewLogin() {
@@ -1371,8 +1382,176 @@
     return now ? html`<span class="tag lock">${I.lock(12)} ${now}</span>` : html`<span class="tag">بدون رمز</span>`;
   }
 
+  // Tunnels grouped by the server they go to: a header with its flag and a
+  // summary, then its tunnels as compact rows (or cards). Groups fold, and
+  // with many tunnels a filter and a search come up.
+  const tproblem = (t) => { const [st] = status(t); return st === "bad" || st === "warn"; };
+  // What each tunnel does for the forwarded ports: carries them now
+  // (active), waits as their backup (n-th choice), or is their first choice
+  // but failed, so traffic moved off it until it recovers (down).
+  const fchain = (f) => [f.tunnel, ...(f.backups && f.backups.length ? f.backups : f.backup ? [f.backup] : [])];
+  // Smart tunnels: a group of tunnels to one server, one active and the
+  // others ready, behind fixed addresses; forwards name the group.
+  const smarts = () => (S.ov && S.ov.smart) || [];
+  const smartOf = (name) => smarts().find((g) => g.name === name);
+  const fwdActive = (f) => { const g = smartOf(f.tunnel); return g ? g.active : f.active || f.tunnel; };
+  const SMART_PROFILES = [["balanced", "متعادل", "سرعت و پینگ با هم"], ["speed", "سرعت", "بیشترین سرعت"], ["gaming", "گیمینگ", "کمترین پینگ و جیتر"]];
+  const smartProfile = (p) => (SMART_PROFILES.find(([k]) => k === p) || SMART_PROFILES[0])[1];
+  function troles() {
+    const r = {}, rank = { active: 3, down: 2, backup: 1 };
+    const put = (n, role, i) => { const o = r[n]; if (!o || rank[role] > rank[o.role] || (role === o.role && i < o.i)) r[n] = { role, i }; };
+    for (const g of smarts()) {
+      let k = 0;
+      g.members.forEach((n, i) => put(n, n === g.active ? "active" : i === 0 ? "down" : "backup", n === g.active ? 0 : ++k));
+    }
+    for (const f of (S.ov && S.ov.forwards) || []) {
+      if (smartOf(f.tunnel)) continue;
+      const ch = fchain(f), act = f.active || f.tunnel;
+      ch.forEach((n, i) => put(n, n === act ? "active" : i === 0 ? "down" : "backup", i));
+      if (!ch.includes(act)) put(act, "active", 0);
+    }
+    return r;
+  }
+  // The forwards to one server's tunnels, one entry per distinct chain.
+  function tchains(names) {
+    const by = new Map();
+    for (const f of (S.ov && S.ov.forwards) || []) {
+      if (smartOf(f.tunnel)) continue;
+      const ch = fchain(f), act = f.active || f.tunnel;
+      if (!ch.some((n) => names.includes(n)) && !names.includes(act)) continue;
+      const k = ch.join(">") + "|" + act;
+      if (!by.has(k)) by.set(k, { chain: ch, active: act, since: f.since, fs: [] });
+      by.get(k).fs.push(f);
+    }
+    return [...by.values()];
+  }
+  const flowLevel = (bps) => (bps < 2e3 ? 0 : bps < 1e6 ? 1 : bps < 5e7 ? 2 : 3);
+  const roleTag = (ro, st) => !ro ? "" : ro.role === "active" ? (st === "bad" ? html`<span class="role act bad" title="ترافیک پورت‌ها روی این است ولی جواب نمی‌دهد و پشتیبان سالمی هم نیست">فعال · قطع</span>`
+    : html`<span class="role act" title="ترافیک پورت‌ها الان از این تانل می‌رود"><i class="eq"><b></b><b></b><b></b></i>فعال</span>`)
+    : ro.role === "down" ? html`<span class="role down" title="انتخاب اول بود ولی مشکل داشت؛ ترافیک روی پشتیبان است تا بهبود پیدا کند">در حال بازیابی</span>`
+    : html`<span class="role bk" title="تانل پشتیبان فوروارد: اگر تانل فعال قطع شود، پورت‌ها به این می‌روند (رزروهای تانل هوشمند جدا و خودکارند)">پشتیبان ${ro.i}</span>`;
+  function chainStrip(c) {
+    const t = tunnel(c.active), ports = c.fs.map((f) => (f.proto || "").toUpperCase() + " " + f.ports);
+    const bps = c.fs.reduce((a, f) => { const r = prate(f); return a + r.rx + r.tx; }, 0);
+    const st = t ? tunHealth(t) : "bad", rest = c.chain.filter((n) => n !== c.active);
+    const moved = c.active !== c.chain[0];
+    const node = (n, cls, sub) => { const x = tunnel(n); return html`<button class="tc-node ${cls}" data-act="toggle-tunnel" data-name="${n}"><b>${x ? tname(x) : n}</b><small>${sub}</small></button>`; };
+    return html`<div class="tchain" data-key="tc-${c.chain.join(">")}">
+      <span class="tc-ports ltr" title="${ports.join("، ")}">${ports.slice(0, 3).join("، ")}${ports.length > 3 ? ` +${ports.length - 3}` : ""}</span>
+      <span class="tc-wire live ${st}" data-flow="${c.fs.map(fwdKey).join(",")}" data-fl="${flowLevel(bps)}"><i></i></span>
+      ${node(c.active, "active " + st, html`<i class="eq"><b></b><b></b><b></b></i>فعال${t && t.health && t.health.passes ? " · " + ms(t.health.ping_ms) : ""}`)}
+      ${rest.map((n) => { const down = moved && n === c.chain[0]; return html`<span class="tc-wire standby"></span>${node(n, down ? "down" : "standby", down ? "در حال بازیابی" : "پشتیبان " + c.chain.indexOf(n))}`; })}
+      ${moved && c.since ? html`<span class="tc-note faint small">سوییچ ${ago(c.since)}</span>` : ""}
+    </div>`;
+  }
+  // A smart tunnel: its ports, the active member carrying them and the
+  // reserves standing by, with the fixed addresses that never change.
+  function smartStrip(g) {
+    const fs = (S.ov.forwards || []).filter((f) => f.tunnel === g.name);
+    const ports = fs.map((f) => (f.proto || "").toUpperCase() + " " + f.ports);
+    const t = tunnel(g.active), st = t ? tunHealth(t) : "bad", rest = g.members.filter((n) => n !== g.active);
+    const bps = fs.reduce((a, f) => { const r = prate(f); return a + r.rx + r.tx; }, 0);
+    const home = g.home || g.members[0], moved = g.active !== home;
+    const stat = (n) => (g.stats || []).find((x) => x.name === n) || {};
+    const live = (n) => { const x = stat(n); return x.probed ? (x.answers ? "ok" : "bad") : (tunnel(n) ? tunHealth(tunnel(n)) : "bad"); };
+    const node = (n, cls, sub) => { const x = tunnel(n); return html`<button class="tc-node ${cls}" data-act="smart-open" data-name="${g.name}" title="${x ? kindTitle(x) : n}"><b>${x ? kindTitle(x) : n}</b><small>${sub}</small></button>`; };
+    const ast = g.active ? live(g.active) : "bad", ap = stat(g.active);
+    const [sm, why] = (g.suggest || "").split("|");
+    let k = 0;
+    return html`<div class="smart" data-key="sm-${g.name}">
+      <div class="sm-head"><span class="sm-bolt">${I.bolt(15)}</span><b>${g.label || g.name}</b><span class="tag">${smartProfile(g.profile)}</span>
+        <span class="faint small" title="از این آدرس‌ها در X-UI استفاده کنید؛ با عوض شدن تانل فعال عوض نمی‌شوند">IP ثابت <span class="ltr">${g.addr}</span> ⇄ <span class="ltr">${g.far_addr}</span></span>
+        <span class="grow"></span>${g.master ? html`<span class="faint small">از ${g.master}</span>` : ""}
+        <button class="btn sm ghost" data-act="smart-open" data-name="${g.name}" title="عضوها، ترتیب، تاریخچه و تنظیمات">${I.gear(14)} مدیریت</button>
+        ${g.master ? "" : html`<button class="btn sm ghost icon" data-act="smart-rm" data-name="${g.name}" title="حذف تانل هوشمند" aria-label="حذف تانل هوشمند ${g.name}">${I.trash(14)}</button>`}</div>
+      ${g.down ? html`<div class="note bad sm-note">هیچ عضوی جواب نمی‌دهد (${ago(g.down)})${g.owned ? "؛ پروتکل‌ها و پورت‌های دیگر خودکار امتحان می‌شوند." : "؛ سرور اصلی پروتکل‌های دیگر را امتحان می‌کند."}</div>` : ""}
+      ${sm && g.owned ? html`<div class="note sm-note">پیشنهاد: <b>${tunnel(sm) ? kindTitle(tunnel(sm)) : sm}</b> بهتر کار می‌کند <span class="faint small ltr">(${why})</span>. چون ترتیب را دستی چیده‌اید، خودکار عوض نمی‌شود.
+        <button class="btn sm" data-act="smart-suggest" data-name="${g.name}" data-accept="1">اول بگذار</button> <button class="btn sm ghost" data-act="smart-suggest" data-name="${g.name}">نه</button></div>` : ""}
+      <div class="tchain">
+        <span class="tc-ports ltr ${ports.length ? "" : "none"}" title="${ports.join("، ")}">${ports.length ? ports.slice(0, 3).join("، ") + (ports.length > 3 ? ` +${ports.length - 3}` : "") : "بدون پورت"}</span>
+        <span class="tc-wire live ${ast}" data-flow="${fs.map(fwdKey).join(",")}" data-fl="${flowLevel(bps)}"><i></i></span>
+        ${g.active ? node(g.active, "active " + ast, html`<i class="eq"><b></b><b></b><b></b></i>فعال${ap.probed && ap.answers ? " · " + ms(ap.ping_ms) : t && t.health && t.health.passes ? " · " + ms(t.health.ping_ms) : ""}`) : html`<span class="tc-node down"><b>بدون عضو</b></span>`}
+        ${rest.map((n) => { const down = moved && n === home; const xs = live(n); return html`<span class="tc-wire standby"></span>${node(n, down ? "down" : xs === "bad" ? "standby bad" : "standby", down ? "در حال بازیابی" : `رزرو ${++k}${xs === "bad" ? " · قطع" : ""}`)}`; })}
+        ${g.since && (g.switches || []).length ? html`<span class="tc-note faint small" title="${smartWhy(g.switches[g.switches.length - 1])}">سوییچ ${ago(g.since)}</span>` : ""}
+      </div>
+    </div>`;
+  }
+  function tgroups(ts) {
+    const order = (S.ov.peers || []).map((p) => p.name), by = new Map();
+    for (const t of ts) {
+      const k = t.peer || "ip:" + t.far_ip;
+      if (!by.has(k)) by.set(k, []);
+      by.get(k).push(t);
+    }
+    return [...by.entries()].sort(([a], [b]) => {
+      const ia = order.indexOf(a), ib = order.indexOf(b);
+      return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib) || a.localeCompare(b);
+    });
+  }
+  function tunnelRow(t, roles) {
+    const ro = roles && roles[t.name];
+    const r = rate(t.name), open = S.open === t.name, [st, label] = status(t), h = t.health;
+    const off = t.limits && t.limits.disabled, busy = S.restarting[t.name];
+    const ping = off ? "" : h && h.probes >= 3 ? (h.passes ? ms(h.ping_ms) + (h.loss >= 1 ? ` · ${h.loss.toFixed(0)}٪` : "") : "بدون پاسخ") : "";
+    const port = t.stream ? `TCP ${t.stream.ports.join("، ")}` : t.base_port ? `${t.kind === "tcp" ? "TCP" : "UDP"} ${t.base_port}` : "";
+    return html`<div class="trow ${open ? "open" : ""} ${off ? "off" : ""}" data-key="tr-${t.name}" data-tq="${(tname(t) + " " + t.name + " " + t.kind).toLowerCase()}">
+      <button class="tr-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
+        <i class="dot ${busy ? "busy" : st}" title="${busy ? "در حال ری‌استارت" : label}"></i>
+        <span class="tr-name"><b>${tname(t)}</b><span class="faint small">${kindTitle(t)}${port ? " · " + port : ""}</span></span>
+        <span class="tr-tags">${roleTag(ro, tunHealth(t))}${t.auto_encrypt || t.encrypt ? html`<span class="tag lock" title="${t.encrypt ? cipherTitle(t.encrypt) : "رمزنگاری خودکار"}">${I.lock(12)}</span>` : ""}${t.obfs ? html`<span class="tag lock" title="مبهم">${I.mask(12)}</span>` : ""}${profileTag(t)}</span>
+        <span class="tr-ping ltr small ${h && !h.passes ? "bad" : "faint"}">${ping}</span>
+        <span class="tr-rate ltr small"><span data-live="rx:${t.name}">${fmtRate(r.rx)}</span> ↓ <span data-live="tx:${t.name}">${fmtRate(r.tx)}</span> ↑</span>
+      </button>
+      <span class="tr-acts"><button class="btn sm ghost icon" data-act="test" data-name="${t.name}" title="تست" aria-label="تست">${I.gauge(14)}</button>${t.managed ? "" : html`<button class="btn sm ghost icon" data-act="tunnel-restart" data-name="${t.name}" ${busy || off ? "disabled" : ""} title="ری‌استارت" aria-label="ری‌استارت">${I.sync(14)}</button>`}</span>
+    </div>`;
+  }
+  function tunnelDetailPanel(open) {
+    return html`<section class="panel tdetail" data-key="td-${open.name}"><header><h2>${tname(open)}</h2>${open.managed ? "" : renameBtn("tunnel", open.name)}<span class="aside">${kindTitle(open)} به ${pname(open.peer) || open.far_ip}${open.label ? html` · شناسه <span class="ltr">${open.name}</span>` : ""}</span>
+        <button class="btn sm ghost icon" data-act="toggle-tunnel" data-name="${open.name}" style="margin-inline-start:auto" aria-label="بستن">${I.x(16)}</button></header>${tunnelDetail(open)}</section>`;
+  }
+  function viewTunnelGroups(ts) {
+    if (S.tview === undefined) S.tview = store("nt.tview") || "rows";
+    if (S.tview !== "cards") S.tview = "rows";
+    if (!S.tfold) { try { S.tfold = JSON.parse(store("nt.tfold") || "[]"); } catch { S.tfold = []; } }
+    const filter = S.tfilter || "all", q = (S.tq || "").trim().toLowerCase();
+    const bad = ts.filter(tproblem).length, many = ts.length > 4;
+    const shown = ts.filter((t) => filter !== "bad" || tproblem(t));
+    const pm = metrics(S.tpr, ts.map((t) => "p:" + t.name)), ps = (pm && pm.series) || {};
+    const open = ts.find((t) => t.name === S.open);
+    const bar = html`<div class="tbar">
+        <div class="seg" role="radiogroup" aria-label="فیلتر"><button type="button" role="radio" aria-checked="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-act="tfilter" data-value="all">همه <span class="faint">${ts.length}</span></button><button type="button" role="radio" aria-checked="${filter === "bad"}" class="${filter === "bad" ? "on" : ""}" data-act="tfilter" data-value="bad" ${bad ? "" : "disabled"}>مشکل‌دار <span class="faint">${bad}</span></button></div>
+        ${many ? html`<input id="t-q" class="input" type="search" placeholder="جستجوی تانل" value="${S.tq || ""}" aria-label="جستجوی تانل" style="max-width:220px">` : ""}
+        <span class="grow"></span>
+        <div class="seg" role="radiogroup" aria-label="نما"><button type="button" role="radio" aria-checked="${S.tview === "rows"}" class="${S.tview === "rows" ? "on" : ""}" data-act="tview" data-value="rows" title="فهرست فشرده">فهرست</button><button type="button" role="radio" aria-checked="${S.tview === "cards"}" class="${S.tview === "cards" ? "on" : ""}" data-act="tview" data-value="cards" title="کارت‌ها">کارت</button></div>
+      </div>`;
+    const roles = troles();
+    const groups = tgroups(shown).map(([k, list]) => {
+      const p = k.startsWith("ip:") ? null : peer(k), folded = S.tfold.includes(k) && !(open && list.includes(open));
+      const nbad = list.filter(tproblem).length, ip = p ? p.address : k.slice(3);
+      const sms = smarts().filter((g) => g.peer === k), mem = new Set(sms.flatMap((g) => g.members));
+      const conn = list.filter((t) => t.stream && !mem.has(t.name)), net = list.filter((t) => !t.stream && !mem.has(t.name));
+      const body = S.tview === "cards"
+        ? html`<div class="tcards">${net.concat(conn).map((t) => tunnelCard(t, ps["p:" + t.name]))}</div>`
+        : html`<div class="trows">${net.concat(conn).map((t) => tunnelRow(t, roles))}</div>`;
+      const chains = tchains(list.map((t) => t.name));
+      return html`<section class="tgroup ${folded ? "folded" : ""}" data-key="tg-${k}">
+        <button class="tg-head" data-act="tfold" data-key="${k}" aria-expanded="${!folded}">
+          ${flag(p && p.country)}<b>${p ? plabel(p) : "دستگاه دیگر"}</b><span class="ltr faint small">${ip}</span>
+          <span class="tg-sum small">${list.length} تانل · ${nbad ? html`<span class="bad">${nbad} مشکل‌دار</span>` : html`<span class="ok">همه سالم</span>`}</span>
+          ${I.chev(16)}
+        </button>
+        ${folded || !(chains.length || sms.length) ? "" : html`<div class="tchains">${sms.map(smartStrip)}${chains.slice(0, 4).map(chainStrip)}</div>`}
+        ${folded ? "" : net.length + conn.length ? body : ""}
+        ${folded || !p || !p.paired || !p.smart ? "" : html`<div class="tg-acts"><button class="btn sm" data-act="smart-new" data-peer="${p.name}">${I.bolt(14)} ${sms.length ? "تانل هوشمند دیگر" : "ساخت تانل هوشمند"}</button></div>`}
+        ${open && list.includes(open) ? tunnelDetailPanel(open) : ""}
+      </section>`;
+    });
+    return html`${bar}${shown.length ? groups : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}`;
+  }
+
   function viewTunnels() {
     const ts = visible();
+    if (ts.length) return viewTunnelGroups(ts);
     if (!ts.length) return html`<div class="panel"><div class="empty">${I.tunnel(32)}<b>هیچ تانلی وجود ندارد</b>با چند کلیک یک تانل 6to4 بسازید؛ اگر مسیر پروتکل‌ها را می‌بندد، روی پورت UDP یا با NeoObfs اجرایش کنید.<br><button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button></div></div>`;
     const open = ts.find((t) => t.name === S.open);
     const pm = metrics(S.tpr, ts.map((t) => "p:" + t.name)), ps = (pm && pm.series) || {};
@@ -1867,7 +2046,7 @@
           <span class="help">${PROTO[kind] && (PROTO[kind].udp || PROTO[kind].tcp) || kind === "obfs" || kind === "wireguard" ? "پورتی که دو سر روی آن گوش می‌دهند." : "خالی = پروتکل خام (سریع‌ترین). با پورت، تانل داخل UDP می‌رود؛ وقتی مسیر پروتکل 41 یا 47 را می‌بندد."}</span></div>`}
         <div class="field"><label>TTL</label><input class="input ltr" type="number" min="1" max="255" data-bind="${path}.ttl" value="${st.ttl || ""}" placeholder="255"><span class="help">TTL بسته‌های بیرونی.</span></div>
         ${kind === "obfs" ? html`<div class="field"><label>Padding (بایت)</label><input class="input ltr" type="number" min="0" max="255" data-bind="${path}.padding" value="${st.padding || ""}" placeholder="0"><span class="help">تا این تعداد بایت تصادفی به هر بسته اضافه می‌شود تا اندازه‌ها چیزی را لو ندهند. هزینه‌اش همین مقدار از MTU است.</span></div>` : ""}
-        ${kind === "obfs" ? html`<div class="field"><label>حامل (Carrier)</label><select class="input" data-bind="${path}.carrier"><option value="" ${!st.carrier ? "selected" : ""}>UDP (سریع‌ترین)</option><option value="dns" ${st.carrier === "dns" ? "selected" : ""}>کوئری DNS به پورت ۵۳</option></select><span class="help">با DNS هر بسته یک کوئری DNS به پورت ۵۳ سرور مقابل است؛ برای مسیری که بقیه‌ی جریان‌های UDP و TCP را بعد از چند بسته قطع می‌کند. پورت تانل را ۵۳ بگذارید (خالی = ۵۳).</span></div>
+        ${kind === "obfs" ? html`<div class="field"><label>حامل (Carrier)</label><select class="input" data-bind="${path}.carrier"><option value="" ${!st.carrier ? "selected" : ""}>UDP (سریع‌ترین)</option><option value="dns" ${st.carrier === "dns" ? "selected" : ""}>کوئری DNS به پورت ۵۳</option><option value="faketcp" ${st.carrier === "faketcp" ? "selected" : ""}>بسته‌های TCP (FakeTCP)</option></select><span class="help">با DNS هر بسته یک کوئری DNS به پورت ۵۳ سرور مقابل است؛ برای مسیری که بقیه‌ی جریان‌های UDP و TCP را بعد از چند بسته قطع می‌کند. پورت تانل را ۵۳ بگذارید (خالی = ۵۳). با FakeTCP هر بسته داخل یک بسته‌ی TCP از چیزی می‌رود که شبیه یک اتصال TCP است؛ برای مسیری که UDP را می‌بندد یا کُند می‌کند. پورت تانل پورت TCP آن است (۴۴۳ شبیه HTTPS است). هر دو سرور باید نسخه ۱٫۰ به بعد باشند.</span></div>
         <div class="field"><label>FEC (داده:توازن)</label><input class="input ltr" data-bind="${path}.fec" value="${st.fec || ""}" placeholder="خاموش، مثلاً 10:5"><span class="help">پس از هر K بسته M بسته‌ی توازن می‌فرستد تا طرف مقابل تا M بسته‌ی گم‌شده را بدون انتظار بسازد. برای مسیر پرافت؛ M/K ترافیک بیشتر.</span></div>` : ""}
         ${["obfs", "wireguard", "eoip"].includes(kind) ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="25"><span class="help">نگه‌داشتن مسیر NAT باز؛ ‎-1 یعنی خاموش.</span></div>` : ""}
         ${kind === "tcp" ? html`<div class="field"><label>Keepalive (ثانیه)</label><input class="input ltr" type="number" min="-1" max="3600" data-bind="${path}.keepalive" value="${st.keepalive || ""}" placeholder="15"><span class="help">اتصالی که سه برابر این مدت ساکت بماند قطع و دوباره برقرار می‌شود؛ ‎-1 یعنی فقط keepalive خود TCP.</span></div>` : ""}
@@ -1903,11 +2082,11 @@
   // could drift from it.
   const NX_WORD = { ok: "باز", geo: "کشور بسته", challenge: "کپچا", error: "وصل نشد", down: "بسته" };
   const NX_DOT = { ok: "ok", geo: "bad", challenge: "warn", error: "bad", down: "bad" };
-  const NX_KINDS = [["warp", "WARP", "حساب رایگان کلادفلر"], ["psiphon", "سایفون", "رایگان، با انتخاب کشور"], ["opera", "Opera", "رایگان؛ اروپا، آسیا، آمریکا"],
+  const NX_KINDS = [["warp", "WARP", "حساب رایگان کلادفلر"], ["psiphon", "سایفون", "رایگان، با انتخاب کشور"], ["opera", "Opera", "رایگان؛ اروپا، آسیا، آمریکا"], ["hola", "Hola", "رایگان، ۴۷ کشور"],
     ["ssh", "SSH", "سرور دیگر خودتان"], ["socks5", "SOCKS5", "هر پروکسی دیگر"], ["http", "HTTP", "پروکسی با CONNECT"],
     ["direct4", "IPv4 سرور", "آدرس خود سرور"], ["direct6", "IPv6 سرور", "جدا از IPv4"]];
   const NX_OPERA = { EU: "اروپا", AS: "آسیا", AM: "آمریکا" };
-  const NX_TABS = [["overview", "نمای کلی"], ["tests", "جدول تست"], ["connect", "اتصال به 3x-ui"], ["history", "تاریخچه"], ["settings", "تنظیمات"]];
+  const NX_TABS = [["overview", "نمای کلی"], ["tests", "جدول تست"], ["connect", "اتصال به 3x-ui"], ["routing", "روتینگ"], ["history", "تاریخچه"], ["settings", "تنظیمات"]];
   const nxKindName = (k) => (NX_KINDS.find((x) => x[0] === k) || [k, k])[1];
   const nxCountry = (cc) => (typeof COUNTRIES !== "undefined" && COUNTRIES[cc] ? COUNTRIES[cc][2] : cc || "نامشخص");
   const nxEnc = (k) => encodeURIComponent(k);
@@ -1992,7 +2171,7 @@
         <button class="btn sm" data-act="nx-check" ${st.live.running ? "disabled" : ""}>${st.live.running ? html`<i class="spin"></i> در حال تست…` : html`${I.play(14)} تست الان`}</button>
         <button class="btn sm primary" data-act="nx-exit" data-id="">${I.plus(14)} خروجی تازه</button>
       </div>
-      ${{ overview: nxOverview, tests: nxTests, connect: nxConnect, history: nxHistory, settings: nxSettings }[tab](x, st)}`;
+      ${({ overview: nxOverview, tests: nxTests, connect: nxConnect, routing: nxRouting, history: nxHistory, settings: nxSettings }[tab] || nxOverview)(x, st)}`;
   }
 
   function nxInstallCard(x) {
@@ -2000,7 +2179,8 @@
       <div class="nx-hero">${I.globe(34)}<div><h2>NeoExit روی ${x.name} نصب نیست</h2>
         <p>خروجی رایگان برای ChatGPT، Claude، Gemini و سرویس‌های دیگری که از بعضی کشورها بسته‌اند. هر سرویس مدام از همه‌ی خروجی‌ها تست می‌شود و خودش به خروجی‌ای می‌رود که باز است، همه روی یک پورت SOCKS5/HTTP برای 3x-ui.</p></div></div>
       <ul class="nx-points">
-        <li>${I.check(15)} خروجی‌ها: WARP، سایفون با انتخاب کشور، Opera، SSH به سرور دیگرتان، هر پروکسی SOCKS5/HTTP، و IPv4/IPv6 خود سرور</li>
+        <li>${I.check(15)} خروجی‌ها: WARP، سایفون با انتخاب کشور، Opera، Hola، SSH به سرور دیگرتان، هر پروکسی SOCKS5/HTTP، و IPv4/IPv6 خود سرور</li>
+        <li>${I.check(15)} پروکسی‌های جدا با خروجی ثابت، و جدول روتینگ مثل 3x-ui برای بقیه‌ی ترافیک (سایت‌های ایران مستقیم، تبلیغات مسدود و…)</li>
         <li>${I.check(15)} همه‌ی تنظیماتش از همین صفحه، روی هر سروری که اضافه کرده‌اید</li>
         <li>${I.check(15)} اگر سرور به گیت‌هاب نرسد، فایل‌ها از سرور دیگرتان می‌آیند</li>
       </ul>
@@ -2040,7 +2220,7 @@
     const cls = !e.enabled ? "off" : l.checking ? "busy" : l.err ? "bad" : l.up ? "ok" : "warn";
     return html`<div class="nx-row exit ${e.enabled ? "" : "off"}">
       <i class="dot ${cls}"></i>
-      <span class="grow"><b>${e.name}${e.plus ? html` <span class="tag">+</span>` : ""}</b><small>${nxKindName(e.kind)}${e.kind === "opera" ? "، " + (NX_OPERA[e.region] || e.region) : e.kind === "psiphon" ? "، " + (e.region ? nxCountry(e.region) : "بهترین کشور") : ""} · ${meta}${users.length ? ` · ${users.length} سرویس` : ""}</small></span>
+      <span class="grow"><b>${e.name}${e.plus ? html` <span class="tag">+</span>` : ""}</b><small>${nxKindName(e.kind)}${e.kind === "opera" ? "، " + (NX_OPERA[e.region] || e.region) : e.kind === "psiphon" ? "، " + (e.region ? nxCountry(e.region) : "بهترین کشور") : e.kind === "hola" ? "، " + nxCountry(e.region || "US") : ""} · ${meta}${users.length ? ` · ${users.length} سرویس` : ""}</small></span>
       <span class="nx-tools">
         ${e.kind === "warp" && e.enabled ? html`<button class="btn sm ghost icon" data-act="nx-rotate" data-id="${e.id}" title="IP تازه" aria-label="IP تازه برای ${e.name}">${I.dice(15)}</button>` : ""}
         <button class="btn sm ghost icon" data-act="nx-move" data-id="${e.id}" data-dir="-1" ${i === 0 ? "disabled" : ""} title="اولویت بالاتر" aria-label="اولویت بالاتر">${I.up(15)}</button>
@@ -2085,6 +2265,7 @@
         <div class="code ltr">${addr}<button class="btn sm ghost icon" data-act="copy" data-text="${addr}" aria-label="کپی">${I.copy(15)}</button></div>
         ${st.host.xui ? html`<div class="note ok">${I.check(15)} 3x-ui روی ${x.name} پیدا شد.</div>` : ""}
         ${p.listen !== "127.0.0.1" ? html`<div class="note warn">پروکسی از بیرون سرور هم باز است؛ رمزش را محکم نگه دارید.</div>` : ""}
+        ${nxHas(st, "extra_proxies") ? html`<div class="row"><span class="grow"><b>ترافیک این پروکسی</b> <span class="faint small">${nxPxRoute(p)}</span></span><button class="btn sm ghost" data-act="nx-px" data-id="main">تغییر</button></div>` : ""}
         <form class="stack" data-form="nx-proxy">
           <div class="seg"><label class="nx-radio"><input type="radio" name="listen" value="127.0.0.1" ${p.listen === "127.0.0.1" ? "checked" : ""}>فقط همین سرور</label><label class="nx-radio"><input type="radio" name="listen" value="0.0.0.0" ${p.listen !== "127.0.0.1" ? "checked" : ""}>از هر جا، با رمز</label></div>
           <div class="field"><label>پورت</label><input class="input ltr" name="port" type="number" min="1" max="65535" value="${p.port}" required></div>
@@ -2109,6 +2290,7 @@
             ${st.host.xui && !rs.current ? html`<button class="btn sm primary" data-act="nx-routing">${rs.installed ? "به‌روز کردن" : "نصب در 3x-ui"}</button>` : ""}</div>
         </div></section>
       </div></div>
+      ${nxExtraCard(x, st)}
       <section class="panel" style="margin-top:16px"><header><h2>راه ساده: کل تنظیمات Xray را بچسبانید</h2></header><div class="in stack">
         <p class="help" style="margin:0">در 3x-ui بروید به Xray Configs ← Advanced، کل متن را کپی کنید و اینجا بچسبانید. خروجی NeoExit و قوانین، هر کدام سر جای درستش اضافه می‌شود و بقیه‌ی تنظیمات شما دست نمی‌خورد. متن از مرورگر شما بیرون نمی‌رود.</p>
         ${!xr ? html`<div class="note"><i class="spin"></i> در حال بارگذاری…</div>` : html`
@@ -2152,7 +2334,7 @@
         <label class="switch"><input type="checkbox" name="same_country" ${s.same_country ? "checked" : ""}>کشور ثابت: وقتی سرویسی باید جابه‌جا شود، اول خروجی‌های همان کشور قبلی امتحان شوند</label>
         <label class="switch"><input type="checkbox" name="auto_rotate" ${s.auto_rotate ? "checked" : ""}>IP تازه‌ی خودکار برای WARP، وقتی هیچ خروجی‌ای برای یک سرویس جواب ندهد</label>
         <div class="field"><label>حداکثر IP تازه در ساعت</label><input class="input ltr" name="rotate_hourly" type="number" min="1" max="30" value="${s.rotate_hourly}"></div>
-        <div class="field"><label>بقیه‌ی ترافیک (غیر از هوش مصنوعی) از کجا برود</label><select class="input" name="other"><option value="">مسیر عادی خود سرور</option>${st.exits.map((e) => html`<option value="${e.id}" ${s.other === e.id ? "selected" : ""}>${e.name}</option>`)}</select></div>
+        ${nxHas(st, "rules") ? html`<p class="help" style="margin:0">مسیر بقیه‌ی ترافیک (غیر از هوش مصنوعی) در تب «روتینگ» است.</p>` : html`<div class="field"><label>بقیه‌ی ترافیک (غیر از هوش مصنوعی) از کجا برود</label><select class="input" name="other"><option value="">مسیر عادی خود سرور</option>${st.exits.map((e) => html`<option value="${e.id}" ${s.other === e.id ? "selected" : ""}>${e.name}</option>`)}</select></div>`}
         <div><button class="btn primary" type="submit">ذخیره‌ی تنظیمات</button></div>
       </form></div></section>
       <div class="stack">
@@ -2174,18 +2356,281 @@
       </div></div>`;
   }
 
+  // ---- NeoExit 1.5+: more proxies, the routing table, DNS ----
+  // Each part is drawn only when that NeoExit has it (its state carries the
+  // field); an older one gets a note to update instead.
+  const nxAtLeast = (v, want) => {
+    const a = String(v || "").replace(/^v/, "").split(/[.-]/).map(Number), b = want.split(".").map(Number);
+    for (let i = 0; i < 3; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
+    return true;
+  };
+  const nxHas = (st, k) => !!st && st[k] !== undefined && st[k] !== null;
+  const nxOld = (x, st, what) => html`<div class="note warn">${what} از NeoExit نسخه‌ی 1.5 به بعد هست؛ روی ${x.name} نسخه‌ی <span class="ltr">${st.version || "?"}</span> نصب است. با به‌روزرسانی، تنظیمات و خروجی‌ها می‌مانند.
+    <div style="margin-top:10px"><button class="btn sm primary" data-act="nx-install" data-key="${x.key}">${I.upgrade(14)} به‌روزرسانی NeoExit</button></div></div>`;
+  const NX_PROTO = { http: "HTTP", tls: "TLS", quic: "QUIC", bittorrent: "BitTorrent" };
+  const nxBytes = (n) => { if (!n) return "0"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (n < 10 && i ? n.toFixed(1) : Math.round(n)) + " " + u[i]; };
+  const nxStat = (key) => { const c = (nxState().stats || {})[key]; return c ? `${c.conns} اتصال · ${nxBytes(c.bytes)}` : ""; };
+  const nxAiStat = () => { let c = 0, b = 0; for (const [k, v] of Object.entries(nxState().stats || {})) if (k.startsWith("service:")) { c += v.conns; b += v.bytes; } return c ? `${c} اتصال · ${nxBytes(b)}` : ""; };
+  const nxProxyName = (id) => id === "main" ? "پروکسی اصلی" : ((nxState().extra_proxies || []).find((p) => p.id === id) || { name: id }).name;
+  const nxTargetName = (t) => t === "direct" ? "مستقیم" : t === "block" ? "مسدود" : (nxExit(t) || { name: "؟" }).name;
+  const nxTgtCls = (t) => t === "direct" ? "direct" : t === "block" ? "block" : "exit";
+  const nxTgt = (t) => html`<span class="nx-tgt ${nxTgtCls(t)}">${nxTargetName(t)}</span>`;
+  // The options of "where it goes": the exits, then direct and block.
+  const nxTargetOpts = (value, none, noDirect) => html`${none ? html`<option value="" ${!value ? "selected" : ""}>${none}</option>` : ""}
+    <optgroup label="خروجی‌ها">${nxState().exits.map((e) => html`<option value="${e.id}" ${value === e.id ? "selected" : ""}>${e.name}${e.enabled ? "" : " (خاموش)"}</option>`)}</optgroup>
+    <optgroup label="بدون خروجی">${noDirect ? "" : html`<option value="direct" ${value === "direct" ? "selected" : ""}>مستقیم از سرور</option>`}<option value="block" ${value === "block" ? "selected" : ""}>مسدود</option></optgroup>`;
+  // "ext:hmray.dat:telegram" reads as "فهرست telegram", "domain:x" as x.
+  const nxCond = (x) => {
+    let m;
+    if (x === "geoip:private") return "آدرس‌های داخلی";
+    if ((m = x.match(/^ext:[^:]+:(.+)$/)) || (m = x.match(/^geo(?:site|ip):(.+)$/))) return "فهرست " + m[1];
+    if ((m = x.match(/^domain:(.+)$/))) return m[1];
+    if ((m = x.match(/^full:(.+)$/))) return m[1] + " (فقط خودش)";
+    if ((m = x.match(/^keyword:(.+)$/))) return "شامل «" + m[1] + "»";
+    if ((m = x.match(/^regexp:(.+)$/))) return "الگو " + m[1];
+    return x;
+  };
+  const nxChips = (list, max = 4) => !list || !list.length ? "" : html`${list.slice(0, max).map((x) => { const t = nxCond(x); return html`<span class="nx-chip" dir="${t === x ? "ltr" : "auto"}" title="${x}">${t}</span>`; })}${list.length > max ? html`<span class="nx-chip more" title="${list.slice(max).join("\n")}">+${list.length - max}</span>` : ""}`;
+  const nxRuleTitle = (r, i) => {
+    if (r.name) return r.name;
+    const all = [...(r.domains || []), ...(r.ips || [])].map(nxCond);
+    if (all.length) return all[0] + (all.length > 1 ? ` و ${all.length - 1} مورد دیگر` : "");
+    if ((r.protocols || []).length) return r.protocols.map((p) => NX_PROTO[p] || p).join("، ");
+    if (r.ports) return "پورت " + r.ports;
+    return "قانون " + (i + 1);
+  };
+  const nxRuleExtras = (r) => {
+    const out = [];
+    if (r.ports) out.push("پورت " + r.ports);
+    if (r.network) out.push("فقط " + r.network.toUpperCase());
+    if ((r.protocols || []).length) out.push("پروتکل " + r.protocols.map((p) => NX_PROTO[p] || p).join("/"));
+    if ((r.inbounds || []).length) out.push("فقط برای " + r.inbounds.map(nxProxyName).join("، "));
+    return out;
+  };
+  // Where a proxy's traffic goes.
+  const nxPxRoute = (p) => p.exit ? "همه از " + nxTargetName(p.exit) : "طبق جدول روتینگ";
+  const nxPxHost = (x, p) => p.listen === "127.0.0.1" ? "127.0.0.1" : x.address ? (x.address.includes(":") ? `[${x.address}]` : x.address) : location.hostname;
+
+  // The routing table being edited, per server; saved as a whole, like 3x-ui.
+  function nxRt() {
+    const st = nxState(), R = S.nx.rt[S.nx.sel];
+    if (R && R.dirty) return R;
+    return (S.nx.rt[S.nx.sel] = { rules: JSON.parse(JSON.stringify(st.rules || [])), other: st.settings.other || "", private_direct: !!st.private_direct,
+      allow_private: [...(st.settings.allow_private || [])], dirty: false });
+  }
+  const nxRtEdit = (fn) => { const d = nxRt(); fn(d); d.dirty = true; S.nx.rtHit = ""; draw(); };
+  // Block rules go first so nothing below lets them through.
+  const nxAddRules = (d, list, target) => { if (target === "block") d.rules.unshift(...list); else d.rules.push(...list); };
+  // Domains and IPs typed in any form, sorted into rules' lists.
+  function nxParseQuick(text) {
+    const out = { domains: [], ips: [], bad: [] };
+    const isIP = (v) => /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(v) || /^[0-9a-f]*:[0-9a-f:]+(\/\d{1,3})?$/i.test(v);
+    for (let x of text.split(/[\s,،]+/)) {
+      x = x.trim();
+      if (!x) continue;
+      if (/^(domain|full|keyword|regexp|geosite):/.test(x) || /^ext:[^:]+\.dat:/.test(x) && !/geoip/.test(x)) { out.domains.push(x); continue; }
+      if (/^geoip:/.test(x) || /^ext:[^:]*geoip[^:]*\.dat:/.test(x)) { out.ips.push(x); continue; }
+      if (isIP(x)) { out.ips.push(x); continue; }
+      x = x.replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0].replace(/:\d+$/, "");
+      if (isIP(x)) { out.ips.push(x); continue; }
+      x = x.replace(/^\*?\./, "").replace(/^www\./i, "").toLowerCase();
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(x) && /[a-z]/.test(x)) out.domains.push("domain:" + x);
+      else out.bad.push(x);
+    }
+    return out;
+  }
+
+  // ---- connect: more proxies ----
+  function nxExtraCard(x, st) {
+    if (!nxHas(st, "extra_proxies")) return "";
+    const link = (p) => "socks5://" + (p.user ? encodeURIComponent(p.user) + ":" + encodeURIComponent(p.pass || "") + "@" : "") + nxPxHost(x, p) + ":" + p.port;
+    const list = st.extra_proxies;
+    return html`<section class="panel" style="margin-top:16px"><header><h2>پروکسی‌های بیشتر</h2><span class="aside"><button class="btn sm primary" data-act="nx-px" data-id="">${I.plus(14)} پروکسی تازه</button></span></header><div class="in stack">
+      <p class="help" style="margin:0">هر کدام پورت و رمز خودش را دارد و SOCKS5 و HTTP (با UDP) را با هم جواب می‌دهد. یا همه‌ی ترافیکش از یک خروجی می‌رود (مثلاً فقط IPv4)، یا طبق جدول تب «روتینگ»؛ قانون‌ها می‌توانند فقط برای یک پروکسی باشند، مثل inboundTag در 3x-ui.</p>
+      ${list.length ? list.map((p) => {
+        const e = p.exit ? nxExit(p.exit) : null, down = p.exit && !nxLiveExit(p.exit).up;
+        return html`<div class="nx-row exit"><i class="dot ${!p.running ? "bad" : down ? "warn" : "ok"}"></i>
+          <span class="grow"><b>${p.name} <span class="ltr faint">${nxPxHost(x, p)}:${p.port}</span></b>
+            <small>${nxPxRoute(p)}${e && !e.enabled ? " (خاموش)" : down ? " (الان قطع است)" : ""} · ${p.running ? `${p.conns} اتصال` : "پورت باز نشد"}${p.user ? " · با رمز" : ""}</small></span>
+          <span class="nx-tools"><button class="btn sm ghost" data-act="copy" data-text="${link(p)}" title="لینک socks5://">${I.copy(14)} لینک</button>
+            <button class="btn sm ghost" data-act="copy" data-text="${JSON.stringify(p.outbound || {}, null, 2)}" title="خروجی برای Xray / 3x-ui">${I.copy(14)} Xray</button>
+            <button class="btn sm ghost icon" data-act="nx-px" data-id="${p.id}" title="ویرایش" aria-label="ویرایش ${p.name}">${I.edit(15)}</button></span></div>`;
+      }) : html`<div class="note">هنوز پروکسی دیگری نساخته‌اید. مثلاً یکی فقط از WARP و یکی فقط از سایفون آلمان، برای اینباندها یا کاربرهای مختلف 3x-ui.</div>`}
+    </div></section>`;
+  }
+
+  function nxProxyView() {
+    const id = S.nx.px, st = nxState(), main = id === "main";
+    const p = main ? st.proxy : id ? (st.extra_proxies || []).find((q) => q.id === id) : null;
+    if (id && !p) return html`${modalHead("پروکسی")}<div class="body">این پروکسی دیگر وجود ندارد.</div>`;
+    const fixed = !!(p && p.exit), local = !p || p.listen === "127.0.0.1";
+    return html`${modalHead(main ? "پروکسی اصلی" : p ? p.name : "پروکسی تازه")}
+      <form data-form="nx-px"><div class="body stack">
+        ${main ? "" : html`<div class="field"><label>اسم</label><input class="input" name="name" dir="auto" maxlength="40" value="${p ? p.name : ""}" placeholder="پروکسی تازه"></div>`}
+        <div class="field"><span class="lbl">ترافیک این پروکسی</span><div class="seg"><label class="nx-radio"><input type="radio" name="mode" value="table" data-act="nx-px-mode" ${fixed ? "" : "checked"}>طبق جدول روتینگ</label><label class="nx-radio"><input type="radio" name="mode" value="exit" data-act="nx-px-mode" ${fixed ? "checked" : ""}>همه از یک خروجی</label></div></div>
+        <div class="stack nx-px-exit" ${fixed ? "" : "hidden"}><div class="field"><label>خروجی</label><select class="input" name="exit">${st.exits.map((e) => html`<option value="${e.id}" ${p && p.exit === e.id ? "selected" : ""}>${e.name}${e.enabled ? "" : " (خاموش)"}</option>`)}</select></div>
+          <p class="help" style="margin:0">همه‌ی ترافیک این پورت از همین خروجی می‌رود (آدرس‌های داخلی سرور جدا). اگر قطع شود، اتصال‌ها قطع می‌شوند و از راه دیگری نمی‌روند.</p></div>
+        <p class="help" style="margin:0">«طبق جدول روتینگ»: هوش مصنوعی از خروجی هوشمند، بقیه با قانون‌های تب روتینگ.</p>
+        ${main ? "" : html`<div class="seg"><label class="nx-radio"><input type="radio" name="listen" value="127.0.0.1" ${local ? "checked" : ""}>فقط همین سرور</label><label class="nx-radio"><input type="radio" name="listen" value="0.0.0.0" ${local ? "" : "checked"}>از هر جا، با رمز</label></div>
+          <div class="field"><label>پورت${p ? "" : " (خالی = یک پورت آزاد)"}</label><input class="input ltr" name="port" type="number" min="1" max="65535" value="${p ? p.port : ""}"></div>
+          <div class="grid2"><div class="field"><label>نام کاربری</label><input class="input ltr" name="user" autocomplete="off" value="${p ? p.user || "" : ""}"></div>
+            <div class="field"><label>رمز</label><input class="input ltr" name="pass" autocomplete="off" value="${p ? p.pass || "" : ""}"></div></div>`}
+      </div><footer>${p && !main ? html`<button class="btn danger" type="button" data-act="nx-px-del" data-id="${p.id}">${I.trash(14)} حذف</button>` : ""}<span class="grow"></span>
+        <button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit">${p ? "ذخیره" : "ساختن پروکسی"}</button></footer></form>`;
+  }
+
+  // ---- routing: the path each connection takes ----
+  function nxRouting(x, st) {
+    if (!nxHas(st, "rules")) return nxOld(x, st, "روتینگ");
+    const N = S.nx, d = nxRt(), hit = N.rtHit || "", t = N.t, o = N.rtOut;
+    const step = (key, n, title, desc, side, stat, extra) => html`<li class="nx-step ${hit === "step:" + key ? "hit" : ""}"><span class="nx-n">${n}</span>
+      <div class="nx-step-main"><b>${title}</b>${desc ? html`<small>${desc}</small>` : ""}${extra || ""}</div>
+      <div class="nx-side">${side || ""}${stat ? html`<small class="faint">${stat}</small>` : ""}</div></li>`;
+    const steps = [step("private", 1, "آدرس‌های داخلی سرور",
+      d.private_direct ? "کاربرها به 127.0.0.1، شبکه‌ی داخلی و پنل‌های روی سرور می‌رسند." : "127.0.0.1، 10.x، 192.168.x و پنل‌های روی سرور از دسترس کاربرها بیرون‌اند (پیشنهادی).",
+      html`<div class="seg sm"><button type="button" class="${d.private_direct ? "" : "on"}" data-act="nx-rt-priv" data-v="">مسدود</button><button type="button" class="${d.private_direct ? "on" : ""}" data-act="nx-rt-priv" data-v="1">مستقیم</button></div>`,
+      nxStat("private"),
+      d.private_direct ? "" : html`<details class="nx-more" data-fold="allow" ${d.allow_private.length || N.folds.allow ? "open" : ""}><summary>استثنا${d.allow_private.length ? ` (${d.allow_private.length})` : ""}</summary>
+        <textarea class="input ltr nx-code" rows="2" spellcheck="false" data-act="nx-rt-allow" aria-label="آدرس‌های داخلی مجاز" placeholder="10.0.0.5&#10;192.168.1.0/24">${d.allow_private.join("\n")}</textarea></details>`)];
+    const pinned = [st.proxy && st.proxy.exit ? { name: "پروکسی اصلی", exit: st.proxy.exit } : null, ...(st.extra_proxies || []).filter((p) => p.exit)].filter(Boolean);
+    if (pinned.length) steps.push(step("exit", 2, "پروکسی‌های با خروجی ثابت", "هر چه از این پروکسی‌ها بیاید، بی‌توجه به قانون‌ها:", "", "",
+      html`<span class="nx-chips">${pinned.map((p) => html`<span class="nx-chip">${p.name} ← ${nxTargetName(p.exit)}</span>`)}</span>`));
+    const ai = st.services.filter((v) => v.enabled);
+    steps.push(step("service", steps.length + 1, "سرویس‌های هوش مصنوعی", "خودکار از بهترین خروجی هر سرویس (در نمای کلی عوض می‌شود).",
+      html`<span class="nx-tgt smart">هوشمند</span>`, nxAiStat(),
+      ai.length ? html`<span class="nx-chips">${ai.map((v) => html`<span class="nx-chip">${v.name} ← ${(nxExit(nxLiveSvc(v.id).exit) || { name: "…" }).name}</span>`)}</span>` : ""));
+    const n = steps.length + 1, last = d.rules.length - 1;
+    const rules = d.rules.map((r, i) => html`<li class="nx-rule ${r.disabled ? "off" : ""} ${r.id && hit === "rule:" + r.id ? "hit" : ""}">
+      <label class="switch sm" title="${r.disabled ? "خاموش" : "روشن"}"><input type="checkbox" data-act="nx-rt-on" data-i="${i}" ${r.disabled ? "" : "checked"} aria-label="قانون «${nxRuleTitle(r, i)}» روشن باشد"></label>
+      <button type="button" class="nx-rule-main" data-act="nx-rt-edit" data-i="${i}" title="ویرایش"><b>${nxRuleTitle(r, i)}</b>
+        <span class="nx-chips">${nxChips(r.domains)}${(r.domains || []).length && (r.ips || []).length ? html`<small class="faint">و</small>` : ""}${nxChips(r.ips)}${nxRuleExtras(r).map((e) => html`<span class="nx-chip soft">${e}</span>`)}</span></button>
+      <div class="nx-side"><select class="input nx-tsel ${nxTgtCls(r.target)}" data-act="nx-rt-target" data-i="${i}" aria-label="خروجی قانون «${nxRuleTitle(r, i)}»">${nxTargetOpts(r.target)}</select>
+        ${r.id && nxStat("rule:" + r.id) ? html`<small class="faint">${nxStat("rule:" + r.id)}</small>` : ""}</div>
+      <span class="nx-tools"><button class="btn sm ghost icon" data-act="nx-rt-mv" data-i="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} title="بالاتر" aria-label="بالاتر">${I.up(15)}</button>
+        <button class="btn sm ghost icon" data-act="nx-rt-mv" data-i="${i}" data-dir="1" ${i === last ? "disabled" : ""} title="پایین‌تر" aria-label="پایین‌تر">${I.down(15)}</button>
+        <button class="btn sm ghost icon danger" data-act="nx-rt-del" data-i="${i}" title="حذف" aria-label="حذف قانون «${nxRuleTitle(r, i)}»">${I.x(15)}</button></span></li>`);
+    steps.push(html`<li class="nx-step rules ${hit === "step:rule" ? "hit" : ""}"><span class="nx-n">${n}</span><div class="nx-step-main">
+      <b>قانون‌های شما${d.rules.length ? html` <small class="faint">(${d.rules.length} قانون، از بالا به پایین)</small>` : ""}</b>
+      ${d.rules.length ? html`<ol class="nx-rules">${rules}</ol>` : html`<p class="help" style="margin:4px 0 0">هنوز قانونی ندارید. از «افزودن سریع» یا «دسته‌های آماده» شروع کنید؛ مثلاً سایت‌های ایرانی ← مستقیم.</p>`}
+      <div><button class="btn sm ghost" data-act="nx-rt-edit" data-i="-1">${I.plus(14)} قانون تازه</button></div></div></li>`);
+    steps.push(step("default", n + 1, "بقیه‌ی ترافیک", "هر چه به هیچ مرحله‌ی بالا نخورد.",
+      html`<select class="input nx-tsel" data-act="nx-rt-other" aria-label="خروجی بقیه‌ی ترافیک">${nxTargetOpts(d.other, "مستقیم از سرور (پیش‌فرض)", true)}</select>`, nxStat("default")));
+
+    const why = o && !o.err ? o : null;
+    const dns = st.dns || {}, dout = N.dnsOut;
+    return html`<div class="nx-rt">
+      ${d.dirty ? html`<div class="nx-savebar"><span class="grow">تغییرات روتینگ ذخیره نشده‌اند.</span><button class="btn sm ghost" data-act="nx-rt-revert">برگرداندن</button><button class="btn sm primary" data-act="nx-rt-save">${I.check(14)} ذخیره</button></div>` : ""}
+      <section class="panel"><header><h2>این آدرس از کجا می‌رود؟</h2><span class="aside">مرحله‌ای که تصمیم گرفت، پایین روشن می‌شود</span></header><div class="in">
+        <form class="stack" data-form="nx-rt-test">
+          <div class="row"><input class="input ltr grow" name="host" data-bind="nx.t.host" value="${t.host}" placeholder="chatgpt.com  ·  digikala.com  ·  1.2.3.4" aria-label="دامنه یا IP" required><button class="btn primary" type="submit">امتحان کن</button></div>
+          <details class="nx-more" data-fold="test" ${N.folds.test ? "open" : ""}><summary>پورت، شبکه، ورودی</summary><div class="grid3">
+            <input class="input ltr" name="port" type="number" min="1" max="65535" placeholder="443" data-bind="nx.t.port" value="${t.port}" aria-label="پورت">
+            <select class="input" name="network" data-bind="nx.t.network" aria-label="شبکه"><option value="tcp" ${t.network === "tcp" ? "selected" : ""}>TCP</option><option value="udp" ${t.network === "udp" ? "selected" : ""}>UDP</option></select>
+            <select class="input" name="proxy" data-bind="nx.t.proxy" aria-label="ورودی">${[{ id: "main", name: "پروکسی اصلی" }, ...(st.extra_proxies || [])].map((p) => html`<option value="${p.id}" ${t.proxy === p.id ? "selected" : ""}>${p.name}</option>`)}</select></div></details>
+        </form>
+        ${o && o.err ? html`<div class="note bad" style="margin-top:10px">${o.err}</div>` : ""}
+        ${why ? html`<div class="nx-verdict" aria-live="polite"><span>${why.why}</span><span class="faint">←</span>${nxTgt(why.target)}</div>
+          ${why.up === false ? html`<div class="help warn">این خروجی الان قطع است؛ اتصال برقرار نمی‌شود.</div>` : ""}
+          ${why.dns ? html`<div class="help">${why.dns === "ir" ? "اسمش با DNS ایران resolve می‌شود." : "اسمش با DNS معمول resolve می‌شود."}</div>` : ""}
+          ${why.dirty ? html`<div class="help">با تغییرات ذخیره‌نشده امتحان شد.</div>` : ""}` : ""}
+      </div></section>
+      <div class="nx-rt-grid">
+        <section class="panel"><header><h2>مسیر ترافیک</h2><span class="aside">هر اتصال از بالا پایین می‌آید؛ اولین مرحله‌ای که جور باشد، خروجی را تعیین می‌کند</span></header><div class="in"><ol class="nx-flow">${steps}</ol></div></section>
+        <div class="stack">
+          <section class="panel"><header><h2>افزودن سریع</h2></header><div class="in"><form class="stack" data-form="nx-rt-quick">
+            <p class="help" style="margin:0">هر خط یک دامنه یا IP. زیردامنه‌ها هم حساب می‌شوند (youtube.com یعنی www.youtube.com و بقیه هم).</p>
+            <textarea class="input ltr nx-code" name="text" rows="3" spellcheck="false" data-bind="nx.q.text" placeholder="youtube.com&#10;instagram.com&#10;91.108.4.0/22" aria-label="دامنه‌ها یا IPها">${N.q.text}</textarea>
+            <div class="field"><label>بفرست به</label><select class="input" name="target" data-bind="nx.q.target">${nxTargetOpts(N.q.target || (st.exits[0] || {}).id || "direct")}</select></div>
+            ${N.q.err ? html`<div class="note bad">${N.q.err}</div>` : ""}
+            <div><button class="btn primary" type="submit">${I.plus(14)} افزودن به قانون‌ها</button></div></form></div></section>
+          <section class="panel"><header><h2>دسته‌های آماده</h2><span class="aside">از فهرست‌های HMray</span></header><div class="in nx-presets">
+            ${(st.presets || []).map((p) => {
+              const have = d.rules.some((r) => r.preset === p.id || r.name === p.name || r.name === p.name + " (IP)");
+              return html`<div class="nx-preset ${have ? "have" : ""}"><b class="grow">${p.name}</b>${have ? html`<span class="faint small">${I.check(13)} در قانون‌ها هست</span>`
+                : html`<select class="input" id="nx-pre-${p.id}" aria-label="خروجی ${p.name}">${nxTargetOpts(p.target || (st.exits[0] || {}).id || "direct")}</select><button class="btn sm ghost icon" data-act="nx-preset" data-id="${p.id}" title="افزودن" aria-label="افزودن ${p.name}">${I.plus(15)}</button>`}</div>`;
+            })}</div></section>
+        </div>
+      </div>
+      <details class="panel nx-fold" data-fold="dns" ${N.folds.dns ? "open" : ""}><summary><b>DNS</b><small class="faint">دامنه‌های ایرانی با DNS ایران</small>${I.chev(14)}</summary><div class="in stack">
+        <form class="stack" data-form="nx-dns">
+          <label class="switch"><input type="checkbox" name="ir_on" ${dns.ir_off ? "" : "checked"}>DNS ایران برای دامنه‌های ایرانی</label>
+          <p class="help" style="margin:0">دامنه‌های ایرانی (همه‌ی .ir و فهرست ایران HMray) با DNS داخل ایران resolve می‌شوند تا IP ایرانی بگیرند؛ بقیه با DNS معمول. اگر DNS ایران جواب ندهد، DNS معمول جایش را می‌گیرد. فقط برای ترافیکی که از خود سرور بیرون می‌رود.</p>
+          <div class="field"><label>DNSهای ایران (هر خط یکی)</label><textarea class="input ltr nx-code" name="ir_servers" rows="3" spellcheck="false" placeholder="${(dns.def_ir_servers || []).join("\n")}">${(dns.ir_servers || []).join("\n")}</textarea></div>
+          <div class="field"><label>دامنه‌های ایرانی (مثل قانون‌ها)</label><textarea class="input ltr nx-code" name="ir_domains" rows="2" spellcheck="false" placeholder="${(dns.def_ir_domains || []).join("\n")}">${(dns.ir_domains || []).join("\n")}</textarea></div>
+          <div class="field"><label>DNS معمول برای بقیه (خالی = DNS خود سرور)</label><textarea class="input ltr nx-code" name="servers" rows="2" spellcheck="false" placeholder="1.1.1.1&#10;8.8.8.8">${(dns.servers || []).join("\n")}</textarea></div>
+          <div><button class="btn primary" type="submit">ذخیره‌ی DNS</button></div></form>
+        <form class="row" data-form="nx-dns-test"><input class="input ltr grow" name="host" placeholder="digikala.com" aria-label="دامنه برای امتحان DNS" required><button class="btn" type="submit">امتحان DNS</button></form>
+        ${dout ? dout.err ? html`<div class="note bad">${dout.err}</div>` : html`<div class="note"><b>${dout.via === "ir" ? "DNS ایران" : "DNS معمول"}</b> · ${dout.ms} میلی‌ثانیه · <span class="ltr">${(dout.ips || []).slice(0, 3).join("  ")}</span></div>` : ""}
+      </div></details>
+      <details class="panel nx-fold" data-fold="xui" ${N.folds.xui ? "open" : ""}><summary><b>اگر با 3x-ui وصل کرده‌اید</b><small class="faint">Sniffing را روشن کنید</small>${I.chev(14)}</summary><div class="in">
+        <p class="help" style="margin:0">در 3x-ui برای همه‌ی اینباندها <b>Sniffing را روشن</b> کنید (HTTP، TLS، QUIC) و <span class="ltr">routeOnly</span> را خاموش بگذارید تا اسم سایت‌ها به NeoExit برسد. اگر برنامه‌ای فقط IP بفرستد، NeoExit خودش اسم سایت را از اول اتصال پیدا می‌کند، ولی Sniffing دقیق‌تر است.</p></div></details>
+    </div>`;
+  }
+
+  // The rule sheet: what it matches and where it goes; the rest of
+  // 3x-ui's fields under "more".
+  function nxRuleView() {
+    const d = nxRt(), i = S.nx.ri, st = nxState();
+    const r = i >= 0 ? d.rules[i] : { target: (st.exits[0] || {}).id || "direct" };
+    if (!r) return html`${modalHead("قانون")}<div class="body">این قانون دیگر نیست.</div>`;
+    const proxies = [{ id: "main", name: "پروکسی اصلی" }, ...(st.extra_proxies || [])];
+    const adv = !!(r.ports || r.network || (r.protocols || []).length || (r.inbounds || []).length);
+    return html`${modalHead(i >= 0 ? "ویرایش قانون" : "قانون تازه")}
+      <form data-form="nx-rule"><div class="body stack">
+        <div class="grid2"><div class="field"><label>اسم (اختیاری)</label><input class="input" name="name" dir="auto" maxlength="60" value="${r.name || ""}" placeholder="مثلاً سایت‌های کاری"></div>
+          <div class="field"><label>بفرست به</label><select class="input" name="target">${nxTargetOpts(r.target)}</select></div></div>
+        <div class="field"><label>دامنه‌ها</label><textarea class="input ltr nx-code" name="domains" rows="3" spellcheck="false" placeholder="youtube.com&#10;full:api.example.com&#10;geosite:netflix&#10;ext:hmray.dat:telegram">${(r.domains || []).join("\n")}</textarea>
+          <small class="help">هر خط یکی. youtube.com یعنی خودش و زیردامنه‌هایش؛ full: فقط خود اسم؛ geosite: و ext:hmray.dat: فهرست‌های آماده.</small></div>
+        <div class="field"><label>IPها</label><textarea class="input ltr nx-code" name="ips" rows="3" spellcheck="false" placeholder="1.2.3.4&#10;91.108.4.0/22&#10;geoip:ir">${(r.ips || []).join("\n")}</textarea>
+          <small class="help">IP، رنج CIDR، geoip:ir یا ext:hmray-geoip.dat:telegram</small></div>
+        <p class="help" style="margin:0">اگر هم دامنه و هم IP بنویسید، اتصال باید با هر دو جور باشد. برای «این دامنه‌ها یا این IPها» دو قانون بسازید (افزودن سریع خودش این کار را می‌کند).</p>
+        <details class="nx-more" ${adv ? "open" : ""}><summary>شرط‌های بیشتر (پورت، شبکه، پروتکل، ورودی)</summary><div class="stack" style="margin-top:10px">
+          <div class="grid2"><div class="field"><label>پورت</label><input class="input ltr" name="ports" placeholder="443,1000-2000" value="${r.ports || ""}"></div>
+            <div class="field"><label>شبکه</label><select class="input" name="network"><option value="" ${!r.network ? "selected" : ""}>TCP و UDP</option><option value="tcp" ${r.network === "tcp" ? "selected" : ""}>فقط TCP</option><option value="udp" ${r.network === "udp" ? "selected" : ""}>فقط UDP</option></select></div></div>
+          <div class="field"><span class="lbl">پروتکل (از اول اتصال شناخته می‌شود)</span><div class="row">${Object.entries(NX_PROTO).map(([v, l]) => html`<label class="switch sm"><input type="checkbox" name="proto" value="${v}" ${(r.protocols || []).includes(v) ? "checked" : ""}>${l}</label>`)}</div></div>
+          <div class="field"><span class="lbl">فقط برای این ورودی‌ها (هیچ = همه)</span><div class="row">${proxies.map((p) => html`<label class="switch sm"><input type="checkbox" name="inb" value="${p.id}" ${(r.inbounds || []).includes(p.id) ? "checked" : ""}>${p.name}</label>`)}</div></div>
+        </div></details>
+      </div><footer>${i >= 0 ? html`<button class="btn danger" type="button" data-act="nx-rt-del" data-i="${i}">${I.trash(14)} حذف قانون</button>` : ""}<span class="grow"></span>
+        <button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit">${i >= 0 ? "اعمال" : "افزودن"}</button></footer></form>`;
+  }
+
+  // "What did the site answer": the service's test pages opened through one
+  // exit now, each answer with how it was read.
+  function nxInspector(v, st) {
+    if (!nxAtLeast(st.version, "1.6.0")) return "";
+    const up = st.exits.filter((e) => e.enabled && !nxLiveExit(e.id).err);
+    if (!up.length) return "";
+    const R = S.nx.insp[v.id] || {}, cur = R.exit || nxLiveSvc(v.id).exit;
+    const kb = (n) => (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB";
+    return html`<div class="field"><span class="lbl">جواب سایت را ببینید</span>
+      <p class="help" style="margin:0 0 6px">صفحه‌های تست این سرویس همین الان از خروجی انتخابی باز می‌شود: کد وضعیت، عنوان، متنی که صفحه نشان می‌دهد و کدش، و اینکه چرا باز یا بسته حساب شد.</p>
+      <div class="row"><select class="input grow" id="nx-insp-exit" aria-label="خروجی برای بررسی">${up.map((e) => html`<option value="${e.id}" ${e.id === cur ? "selected" : ""}>${e.name}</option>`)}</select>
+        <button class="btn sm" data-act="nx-inspect" data-id="${v.id}" ${R.busy ? "disabled" : ""}>${R.busy ? html`<i class="spin"></i> در حال باز کردن…` : "باز کن و ببین"}</button></div>
+      ${R.err ? html`<div class="note bad" style="margin-top:8px">${R.err}</div>` : ""}
+      ${(R.answers || []).map((a) => html`<article class="nx-answer"><div class="row"><i class="dot ${a.state === "unseen" ? "off" : NX_DOT[a.state] || "warn"}"></i><b>${a.state === "unseen" ? "دیده نشد" : NX_WORD[a.state] || a.state}</b>
+          <span class="ltr faint nx-url">${a.url}${a.final && a.final !== a.url ? "  →  " + a.final : ""}</span></div>
+        ${a.status ? html`<small class="ltr faint">${a.status} · ${a.type || "?"} · ${kb(a.size || 0)} · ${a.ms} ms</small>` : ""}
+        ${a.title ? html`<div><span class="faint">عنوان: </span><span class="ltr">${a.title}</span></div>` : ""}
+        ${a.detail ? html`<div class="ltr nx-why">${a.detail}</div>` : ""}
+        ${a.text ? html`<details><summary>متنی که صفحه نشان می‌دهد</summary><pre class="nx-pre" dir="auto">${a.text}</pre></details>` : ""}
+        ${a.source ? html`<details><summary>کد صفحه</summary><button class="btn sm ghost" data-act="copy" data-text="${a.source}">${I.copy(14)} کپی</button><pre class="nx-pre ltr">${a.source}</pre></details>` : ""}
+      </article>`)}</div>`;
+  }
+
   // ---- the exit and service forms ----
   function nxExitView() {
     const f = S.nx.form, e = f.id ? nxExit(f.id) : null, k = f.kind, st = nxState();
     const show = (kinds) => kinds.includes(k);
     return html`${modalHead(e ? "ویرایش " + e.name : "خروجی تازه")}
       <form data-form="nx-exit"><div class="body stack">
-        ${e ? "" : html`<div class="nx-kinds">${NX_KINDS.map(([id, name, sub]) => html`<label class="${k === id ? "on" : ""}"><input type="radio" name="kind" value="${id}" data-act="nx-kind" ${k === id ? "checked" : ""}><b>${name}</b><small>${sub}</small></label>`)}</div>`}
+        ${e ? "" : html`<div class="nx-kinds">${NX_KINDS.filter(([id]) => id !== "hola" || (st.choices.hola || []).length).map(([id, name, sub]) => html`<label class="${k === id ? "on" : ""}"><input type="radio" name="kind" value="${id}" data-act="nx-kind" ${k === id ? "checked" : ""}><b>${name}</b><small>${sub}</small></label>`)}</div>`}
         <div class="field"><label>اسم</label><input class="input" name="name" dir="auto" maxlength="40" value="${f.name}"></div>
         ${show(["opera"]) ? html`<div class="field"><label>منطقه</label><select class="input" name="region">${Object.entries(NX_OPERA).map(([c, l]) => html`<option value="${c}" ${f.region === c ? "selected" : ""}>${l}</option>`)}</select></div>
           <p class="help" style="margin:0">پروکسی‌های رایگان مرورگر Opera. رسمی نیستند و ممکن است روزی از کار بیفتند؛ آن وقت بقیه‌ی خروجی‌ها کار را ادامه می‌دهند.</p>` : ""}
         ${show(["psiphon"]) ? html`<div class="field"><label>کشور خروجی</label><select class="input" name="region">${(st.choices.psiphon || []).map((c) => html`<option value="${c}" ${f.region === c ? "selected" : ""}>${c ? nxCountry(c) + "  " + c : "بهترین کشور (خودش انتخاب می‌کند)"}</option>`)}</select></div>
           <p class="help" style="margin:0">سایفون جدا اجرا می‌شود و وصل شدنش ممکن است یکی دو دقیقه طول بکشد.</p>` : ""}
+        ${show(["hola"]) ? html`<div class="field"><label>کشور خروجی</label><select class="input" name="region">${(st.choices.hola || []).map((c) => html`<option value="${c}" ${(f.region || "US") === c ? "selected" : ""}>${nxCountry(c)}  ${c}</option>`)}</select></div>
+          <p class="help" style="margin:0">سرورهای رایگان افزونه‌ی Hola (IP دیتاسنتر، نه خانگی). رسمی نیستند و ممکن است روزی از کار بیفتند؛ آن وقت بقیه‌ی خروجی‌ها کار را ادامه می‌دهند. کشوری که Hola می‌گوید همیشه همان نیست که سایت‌ها می‌بینند؛ جدول تست کشور واقعی را نشان می‌دهد.</p>` : ""}
         ${show(["socks5", "http", "ssh"]) ? html`<div class="field"><label>${k === "ssh" ? "سرور (IP یا IP:پورت)" : "آدرس (host:port یا لینک کامل)"}</label><input class="input ltr" name="address" autocomplete="off" value="${f.address}" placeholder="${k === "ssh" ? "203.0.113.5" : "203.0.113.5:1080"}"></div>
           <div class="grid2"><div class="field"><label>نام کاربری</label><input class="input ltr" name="user" autocomplete="off" value="${f.user}"></div>
             <div class="field"><label>رمز</label><input class="input ltr" name="pass" type="password" autocomplete="new-password" placeholder="${e && e.has_pass ? "بدون تغییر" : ""}"></div></div>` : ""}
@@ -2207,7 +2652,7 @@
             <button type="button" class="${v.pin ? "" : "on"}" data-act="nx-pin" data-svc="${v.id}" data-exit="">${I.bolt(15)}<span class="grow"><b>خودکار</b><small>اولین خروجی باز، با اولویت همان کشور${!v.pin && l.exit && nxExit(l.exit) ? " · الان " + nxExit(l.exit).name : ""}</small></span></button>
             ${st.exits.filter((e) => e.enabled).map((e) => { const r = (nxLiveExit(e.id).results || {})[v.id];
               return html`<button type="button" class="${v.pin === e.id ? "on" : ""}" data-act="nx-pin" data-svc="${v.id}" data-exit="${e.id}"><i class="dot ${r ? NX_DOT[r.state] || "warn" : "off"}"></i><span class="grow"><b>${e.name}</b><small>${r ? (NX_WORD[r.state] || r.state) + (r.detail ? "، " + r.detail : "") : "تست نشده"}</small></span></button>`; })}
-          </div></div>` : ""}` : ""}
+          </div></div>${nxInspector(v, st)}` : ""}` : ""}
         <form class="stack" data-form="nx-svc">
           <div class="field"><label>اسم</label><input class="input" name="name" dir="auto" maxlength="40" required value="${v ? v.name : ""}"></div>
           <div class="field"><label>دامنه‌ها (هر خط یکی؛ زیردامنه‌ها خودشان حساب می‌شوند)</label><textarea class="input ltr nx-code" name="domains" rows="${v ? 5 : 4}" spellcheck="false" required placeholder="example.com">${v ? v.domains.join("\n") : ""}</textarea></div>
@@ -2228,7 +2673,9 @@
       const f = N.form, kind = f.id ? f.kind : d.kind || f.kind, body = { kind, name: (d.name || "").trim() };
       if (["socks5", "http", "ssh"].includes(kind)) { body.address = (d.address || "").trim(); body.user = (d.user || "").trim(); if (d.pass || !f.id) body.pass = d.pass || ""; }
       if (kind === "ssh" && (d.key || "").trim()) body.key = d.key;
-      if (kind === "opera" || kind === "psiphon") body.region = d.region || "";
+      if (kind === "opera" || kind === "psiphon" || kind === "hola") body.region = d.region || "";
+      // A Hola exit is named after its country unless named by hand.
+      if (kind === "hola" && ["", "Hola", "Hola " + nxCountry(f.region || "US")].includes(body.name)) body.name = "Hola " + nxCountry(body.region || "US");
       if (kind === "warp" && (d.license || !f.id)) body.license = (d.license || "").trim();
       if (f.id) await nxApi("PUT", "exits/" + f.id, body); else await nxApi("POST", "exits", body);
       closeModal(); toast(f.id ? "ذخیره شد" : "اضافه شد؛ تستش شروع شد"); await nxLoad(); return;
@@ -2243,8 +2690,77 @@
       await nxApi("PUT", "proxy", { listen: d.listen, port: +d.port, user: (d.user || "").trim(), pass: d.pass || "" });
       S.edit = false; toast("پروکسی ذخیره شد"); await nxLoad(); return;
     }
+    if (form === "nx-px") {
+      const id = N.px, main = id === "main", b = { exit: d.mode === "exit" ? d.exit || "" : "" };
+      if (!main) {
+        Object.assign(b, { listen: d.listen, user: (d.user || "").trim(), pass: d.pass || "" });
+        if ((d.name || "").trim()) b.name = d.name.trim();
+        if (d.port) b.port = +d.port;
+        if (b.listen !== "127.0.0.1" && (!b.user || !b.pass)) throw new Error("پروکسی باز روی اینترنت نام کاربری و رمز لازم دارد.");
+      }
+      if (id) await nxApi("PUT", "proxies/" + id, b); else await nxApi("POST", "proxies", b);
+      closeModal(); toast(id ? "ذخیره شد" : "پروکسی ساخته شد"); await nxLoad(); return;
+    }
+    if (form === "nx-rule") {
+      const i = N.ri, split = (v) => String(v || "").split(/[,\n،]/).map((x) => x.trim()).filter(Boolean), fd = new FormData(el);
+      const dr = nxRt(), old = i >= 0 ? dr.rules[i] : {};
+      const nr = { ...old, name: (d.name || "").trim(), target: d.target, domains: split(d.domains), ips: split(d.ips), ports: (d.ports || "").trim(), network: d.network || "",
+        protocols: fd.getAll("proto"), inbounds: fd.getAll("inb") };
+      if (!nr.domains.length && !nr.ips.length && !nr.ports && !nr.network && !nr.protocols.length && !nr.inbounds.length) throw new Error("دست‌کم یک دامنه، IP یا شرط دیگر لازم است.");
+      closeModal();
+      nxRtEdit((r) => { if (i >= 0) r.rules[i] = nr; else nxAddRules(r, [nr], nr.target); });
+      return;
+    }
+    if (form === "nx-rt-quick") {
+      const q = N.q, pq = nxParseQuick(d.text || "");
+      q.text = d.text || ""; q.target = d.target; q.err = "";
+      if (pq.bad.length) q.err = "این‌ها دامنه یا IP نیستند: " + pq.bad.join("، ");
+      else if (!pq.domains.length && !pq.ips.length) q.err = "یک دامنه یا IP بنویسید.";
+      if (q.err) { draw(); return; }
+      // Every condition of one rule must hold, so names and addresses go in
+      // separate rules (as 3x-ui needs too).
+      const add = [];
+      if (pq.domains.length) add.push({ domains: pq.domains, target: d.target });
+      if (pq.ips.length) add.push({ ips: pq.ips, target: d.target });
+      q.text = "";
+      nxRtEdit((r) => nxAddRules(r, add, d.target));
+      toast("قانون اضافه شد؛ «ذخیره» را بزنید");
+      return;
+    }
+    if (form === "nx-rt-test") {
+      const t = N.t, dr = nxRt();
+      Object.assign(t, { host: d.host || "", port: d.port || "", network: d.network || t.network, proxy: d.proxy || t.proxy });
+      const body = { host: t.host.trim(), port: +t.port || 0, network: t.network, proxy: t.proxy };
+      if (dr.dirty) body.rules = dr.rules.map(({ preset, ...r }) => r);
+      N.rtHit = "";
+      try {
+        const r = await nxApi("POST", "routing/test", body), dd = r.decision, [kind, v] = String(dd.rule || "").split(":");
+        let why = { private: "آدرس داخلی سرور", exit: "این پروکسی خروجی ثابت دارد", default: "بقیه‌ی ترافیک (به هیچ قانونی نخورد)" }[kind] || dd.rule;
+        N.rtHit = "step:" + kind;
+        if (kind === "service") why = v === "ai" ? "سایت هوش مصنوعی" : v === "gemini-quic" ? "QUIC گوگل (تا با TCP بیاید)" : "سرویس " + ((nxState().services.find((s) => s.id === v) || { name: v }).name);
+        if (kind === "rule") {
+          const n = dr.rules.findIndex((x) => x.id === v);
+          why = n >= 0 ? `قانون «${nxRuleTitle(dr.rules[n], n)}»` : "یک قانون";
+          if (n >= 0) N.rtHit = "rule:" + v;
+        }
+        N.rtOut = { why, target: dd.target, up: r.up, dns: r.dns, dirty: dr.dirty };
+      } catch (e) { N.rtOut = { err: e.message }; }
+      draw();
+      const h = document.querySelector(".nx-rt .hit");
+      if (h) h.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return;
+    }
+    if (form === "nx-dns") {
+      const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
+      await nxApi("PUT", "dns", { ir_off: !d.ir_on, ir_servers: lines(d.ir_servers), ir_domains: lines(d.ir_domains), servers: lines(d.servers) });
+      toast("DNS ذخیره شد"); await nxLoad(); return;
+    }
+    if (form === "nx-dns-test") {
+      try { N.dnsOut = await nxApi("POST", "dns/test", { host: (d.host || "").trim() }); } catch (e) { N.dnsOut = { err: e.message }; }
+      draw(); return;
+    }
     if (form === "nx-settings") {
-      await nxApi("PUT", "settings", { check_minutes: +d.check_minutes, same_country: !!d.same_country, auto_rotate: !!d.auto_rotate, rotate_hourly: +d.rotate_hourly || 0, other: d.other || "" });
+      await nxApi("PUT", "settings", { check_minutes: +d.check_minutes, same_country: !!d.same_country, auto_rotate: !!d.auto_rotate, rotate_hourly: +d.rotate_hourly || 0, other: d.other !== undefined ? d.other : nxState().settings.other || "" });
       S.edit = false; toast("تنظیمات ذخیره شد"); await nxLoad();
     }
   }
@@ -2283,6 +2799,42 @@
       if (S.modal) drawModal();
     },
     async "nx-svc-del"(el) { await nxAct(() => nxApi("DELETE", "services/" + el.dataset.id), "حذف شد"); closeModal(); },
+    "nx-px"(el) { S.nx.px = el.dataset.id; openModal(nxProxyView); },
+    "nx-px-del"(el) {
+      const p = (nxState().extra_proxies || []).find((q) => q.id === el.dataset.id);
+      openModal(() => confirmView("حذف پروکسی", html`پروکسی <b>${p ? p.name : ""}</b> حذف شود؟ برنامه‌هایی که به آن وصل‌اند قطع می‌شوند.`, "nx-px-del-go", { id: el.dataset.id }, "حذف"));
+    },
+    async "nx-px-del-go"(el) { closeModal(); await nxAct(() => nxApi("DELETE", "proxies/" + el.dataset.id), "حذف شد"); },
+    "nx-rt-edit"(el) { S.nx.ri = +el.dataset.i; openModal(nxRuleView); },
+    "nx-rt-mv"(el) { const i = +el.dataset.i, j = i + +el.dataset.dir; nxRtEdit((d) => { if (d.rules[j]) [d.rules[i], d.rules[j]] = [d.rules[j], d.rules[i]]; }); },
+    "nx-rt-del"(el) { if (S.modal) closeModal(); nxRtEdit((d) => d.rules.splice(+el.dataset.i, 1)); },
+    "nx-rt-priv"(el) { nxRtEdit((d) => { d.private_direct = !!el.dataset.v; }); },
+    "nx-rt-revert"() { delete S.nx.rt[S.nx.sel]; S.nx.rtHit = ""; S.edit = false; draw(); },
+    async "nx-rt-save"(el) {
+      const d = nxRt();
+      el.disabled = true;
+      try {
+        await nxApi("PUT", "routing", { rules: d.rules.map(({ preset, ...r }) => r), other: d.other, private_direct: d.private_direct, allow_private: d.allow_private });
+        delete S.nx.rt[S.nx.sel]; S.edit = false; toast("روتینگ ذخیره شد"); await nxLoad();
+      } catch (e) { el.disabled = false; toast(e.message, "bad"); }
+    },
+    "nx-preset"(el) {
+      const p = (nxState().presets || []).find((q) => q.id === el.dataset.id), sel = document.getElementById("nx-pre-" + el.dataset.id);
+      if (!p || !sel) return;
+      const target = sel.value, add = [];
+      if ((p.domains || []).length) add.push({ name: p.name, preset: p.id, domains: p.domains, target });
+      if ((p.ips || []).length) add.push({ name: p.name + " (IP)", preset: p.id, ips: p.ips, target });
+      if (p.protocol) add.push({ name: p.name, preset: p.id, protocols: [p.protocol], target });
+      nxRtEdit((d) => nxAddRules(d, add, target));
+      toast(`«${p.name}» اضافه شد؛ «ذخیره» را بزنید`);
+    },
+    async "nx-inspect"(el) {
+      const id = el.dataset.id, sel = document.getElementById("nx-insp-exit"), R = (S.nx.insp[id] = { exit: sel ? sel.value : "", busy: true });
+      drawModal();
+      try { R.answers = (await nxApi("POST", "inspect", { exit: R.exit, service: id })) || []; } catch (e) { R.err = e.message; }
+      R.busy = false;
+      if (S.modal) drawModal();
+    },
     "nx-routing"() { nxAct(() => nxApi("POST", "routing/install"), "نصب شد؛ Xray را در 3x-ui ری‌استارت کنید"); },
     async "nx-upd-check"() { try { const u = await nxApi("POST", "update/check"); toast(u.newer ? "نسخه‌ی تازه پیدا شد: " + u.latest : "به‌روز است"); await nxLoad(); } catch (e) { toast(e.message, "bad"); } },
     async "nx-login"() { try { S.nx.login[S.nx.sel] = await api("GET", `neoexit/${nxEnc(S.nx.sel)}/login`); draw(); } catch (e) { toast(e.message, "bad"); } },
@@ -2311,14 +2863,28 @@
       <footer><span class="grow"></span><button class="btn primary" data-act="close">بستن</button></footer>`;
   }
 
+  document.addEventListener("input", (e) => { if (e.target.closest && e.target.closest(".nx-rt")) S.edit = true; });
+  // Folds of the routing page stay as they were when the page is redrawn.
+  document.addEventListener("toggle", (e) => { const k = e.target.dataset && e.target.dataset.fold; if (k) S.nx.folds[k] = e.target.open; }, true);
   document.addEventListener("input", (e) => { if (e.target.id === "nx-mx-text") { S.nx.mx.text = e.target.value; S.nx.mx.out = null; } });
+  // Tunnel search hides rows (and empty groups) in place, so typing keeps focus.
+  const applyTq = () => {
+    const q = (S.tq || "").trim().toLowerCase();
+    document.querySelectorAll(".tgroup").forEach((g) => {
+      let any = false;
+      g.querySelectorAll("[data-tq], .tcard").forEach((r) => { const hit = !q || (r.dataset.tq || r.textContent.toLowerCase()).includes(q); r.hidden = !hit; any ||= hit; });
+      g.hidden = !any && !!q;
+    });
+  };
+  document.addEventListener("input", (e) => { if (e.target.id === "t-q") { S.tq = e.target.value; applyTq(); } });
 
   // ---------- servers ----------
   function viewServers() {
     const ov = S.ov;
     const master = masters().map(masterNote);
-    const gone = (ov.gone || []).map((g) => html`<div class="note warn" style="margin-bottom:16px"><b>در انتظار پاک‌سازی روی ${g.name}</b> (<span class="ltr">${g.address}</span>): این سرور حذف شد ولی در دسترس نبود. هر بار که جواب بدهد، تانل‌های این سرور روی آن حذف می‌شوند (تا ۳۰ روز). برای پاک‌سازی همین الان، روی خودش اجرا کنید:
-      <div class="code ltr" style="margin-top:8px">${g.command}<button class="btn sm ghost icon" data-act="copy" data-text="${g.command}" aria-label="کپی">${I.copy(15)}</button></div></div>`);
+    const gone = (ov.gone || []).map((g) => html`<details class="note warn gone" style="margin-bottom:12px"><summary><b>در انتظار پاک‌سازی روی ${g.name}</b> <span class="ltr faint">${g.address}</span>${I.chev(14)}<button class="hl-x" data-act="gone-dismiss" data-name="${g.name}" aria-label="بستن" title="دیگر منتظر نمان">${I.x(14)}</button></summary>
+      <p>این سرور حذف شد ولی در دسترس نبود. هر بار که جواب بدهد، تانل‌های این سرور روی آن حذف می‌شوند (تا ۳۰ روز). برای پاک‌سازی همین الان، روی خودش اجرا کنید:</p>
+      <div class="code ltr" style="margin-top:8px">${g.command}<button class="btn sm ghost icon" data-act="copy" data-text="${g.command}" aria-label="کپی">${I.copy(15)}</button></div></details>`);
     if (!ov.peers.length) return html`${master}${gone}<div class="panel"><div class="empty">${I.server(32)}<b>هنوز سروری اضافه نشده</b>سرور خارج را با نام و IP اضافه کنید؛ پنل دستور یک‌خطی نصب و اتصال را برای همان سرور می‌سازد.<br><button class="btn primary" data-act="add-server">${I.plus(16)} افزودن سرور</button></div></div>`;
     const old = ov.peers.filter((p) => p.paired && p.version && p.version !== ov.node.version);
     return html`${master}${gone}
@@ -2355,7 +2921,7 @@
       : stale ? ["bad", "در دسترس نیست"]
       : p.in_sync ? ["ok", "متصل و همگام"] : ["warn", "عقب از تغییرات"];
     return html`<article class="peer ${up ? "busy" : ""}">
-      <header><div><span class="pname"><b>${plabel(p)}</b>${renameBtn("server", p.name)}</span><span class="ltr faint small">${p.address}${p.label ? ` · ${p.name}` : ""}</span></div><span class="state"><i class="dot ${cls}"></i>${label}</span></header>
+      <header><div><span class="pname">${flag(p.country)}<b>${plabel(p)}</b>${renameBtn("server", p.name)}</span><span class="ltr faint small">${p.address}${p.label ? ` · ${p.name}` : ""}</span></div><span class="state"><i class="dot ${cls}"></i>${label}</span></header>
       <dl>
         <div><dt>نسخه</dt><dd class="ltr">${p.version || "-"} ${outdated && !up ? html`<span class="tag warn">قدیمی</span>` : p.paired && p.version ? html`<span class="tag">به‌روز</span>` : ""}</dd></div>
         <div><dt>تانل‌ها</dt><dd>${p.tunnels}${p.neoexit ? html` <a class="tag ok" href="#/neoexit" title="NeoExit روی این سرور روشن است">NeoExit</a>` : ""}</dd></div>
@@ -2366,6 +2932,7 @@
       <footer>
         ${!p.paired ? html`<button class="btn sm primary" data-act="setup" data-name="${p.name}">${I.term(15)} دستور اتصال</button>`
           : html`${outdated || up ? html`<button class="btn sm primary" data-act="upgrade" data-name="${p.name}" ${up ? "disabled" : ""}>${I.upgrade(15)} ${up ? "در حال ارتقا…" : `ارتقا به ${ov.node.version}`}</button>` : ""}
+            ${p.smart ? html`<button class="btn sm ${outdated || up ? "" : "primary"}" data-act="smart-new" data-peer="${p.name}" title="تست همه‌ی پروتکل‌ها و ساخت بهترین با رزرو آماده">${I.bolt(15)} تانل هوشمند</button>` : ""}
             <button class="btn sm" data-act="bench" data-name="${p.name}" title="مقایسه‌ی سرعت انواع تانل">${I.gauge(15)} مقایسه</button>
             <button class="btn sm icon" data-act="sync" data-name="${p.name}" title="همگام‌سازی" aria-label="همگام‌سازی">${I.sync(15)}</button>
             <button class="btn sm icon" data-act="setup" data-name="${p.name}" title="دستور اتصال" aria-label="دستور اتصال">${I.term(15)}</button>`}
@@ -2402,7 +2969,7 @@
     const id = path + ".backup", free = cs.filter((x) => !list.includes(x.name));
     const label = (n) => { const x = tunnel(n); return x ? html`${tname(x)} <span class="faint small">(${kindTitle(x)})</span>` : n; };
     return html`<div class="field full"><span class="lbl lbl-i"><label for="${path}-bk">تانل‌های پشتیبان</label> ${infoBtn(id)}</span>
-      ${infoPop(id, html`<p>اگر تانلی که پورت روی آن است حدود ۲۰ ثانیه ترافیک رد نکند، پورت به اولین پشتیبانی می‌رود که کار می‌کند؛ به ترتیب همین فهرست. وقتی تانلی بالاتر از آن حدود یک دقیقه سالم ماند، پورت برمی‌گردد. اتصال‌های باز روی همان مسیر قبلی می‌مانند.</p>`)}
+      ${infoPop(id, html`<p>اگر تانلی که پورت روی آن است حدود ۲۰ ثانیه ترافیک رد نکند، پورت به اولین پشتیبانی می‌رود که کار می‌کند؛ به ترتیب همین فهرست. وقتی تانلی بالاتر از آن حدود یک دقیقه سالم ماند، پورت برمی‌گردد. اتصال‌های باز روی همان مسیر قبلی می‌مانند.</p><p>این روش قدیمی‌تر است. <b>تانل هوشمند</b> همین کار را خودکار و سریع‌تر (چند ثانیه) انجام می‌دهد، رزروها را خودش می‌سازد و اتصال‌های باز قطع نمی‌شوند. برای سرور تازه از تانل هوشمند استفاده کنید.</p>`)}
       ${list.length ? html`<ol class="bklist">${list.map((n, i) => html`<li><b class="ltr">${i + 1}</b><span>${label(n)}</span><span class="grow"></span>
         <button type="button" class="btn sm ghost icon" data-act="bk-move" data-path="${path}" data-i="${i}" data-dir="-1" ${i ? "" : "disabled"} aria-label="بالاتر" title="بالاتر">${I.up(14)}</button>
         <button type="button" class="btn sm ghost icon" data-act="bk-move" data-path="${path}" data-i="${i}" data-dir="1" ${i < list.length - 1 ? "" : "disabled"} aria-label="پایین‌تر" title="پایین‌تر">${I.down(14)}</button>
@@ -2431,7 +2998,7 @@
   function switchHistory(f) {
     const ss = (f.switches || []).slice().reverse();
     if (!f.backup) return "";
-    return html`<div class="field full"><span class="lbl">تاریخچه‌ی جابه‌جایی مسیر</span>${ss.length ? html`<ul class="fhist">${ss.map((s) => html`<li><b>${s.from} ← ${s.to}</b><span class="faint small">${new Date(s.at * 1000).toLocaleString("fa-IR")} · ${ago(s.at)}</span><span class="faint small ltr">${s.reason}</span></li>`)}</ul>` : html`<span class="help">هنوز جابه‌جایی نداشته؛ همیشه از مسیر اصلی رفته.</span>`}</div>`;
+    return html`<div class="field full"><span class="lbl">تاریخچه‌ی جابه‌جایی مسیر</span>${ss.length ? html`<ul class="fhist">${ss.map((s) => html`<li><b><bdi>${s.from}</bdi> ← <bdi>${s.to}</bdi></b><span class="faint small">${new Date(s.at * 1000).toLocaleString("fa-IR")} · ${ago(s.at)}</span><span class="faint small ltr">${s.reason}</span></li>`)}</ul>` : html`<span class="help">هنوز جابه‌جایی نداشته؛ همیشه از مسیر اصلی رفته.</span>`}</div>`;
   }
 
   // Everything of a forward or a proxy can change: its tunnel, ports and how
@@ -2712,6 +3279,14 @@
     if (/not supported|unknown (link )?kind|Operation not supported/i.test(e)) return "کرنل یکی از سرورها این نوع تانل را ندارد.";
     if (/timeout|deadline/i.test(e)) return "سرور مقصد به‌موقع جواب نداد.";
     if (/refused/.test(e)) return "اتصال رد شد: پورت روی سرور مقابل بسته است.";
+    // A listener of a forward on this server (relay, PROXY, socks): the
+    // port is taken here, where the forward listens, not at the far end.
+    const rl = e.match(/relay on (tcp|udp) port (\d+): .*address already in use(?: \((?:tcp|udp) \d+ on this server is held by (.+)\))?/i)
+      || e.match(/(TCP|UDP) port (\d+) on this server is already used by (.+?): in \w+ mode/);
+    if (rl) {
+      const who = rl[3] && rl[3] !== "another program" ? rl[3] === "this NeoTunnel service" ? "خود NeoTunnel (فوروارد یا تانل دیگری)" : `برنامه‌ی ${rl[3]}` : "برنامه‌ی دیگری";
+      return `پورت ${rl[2]} روی همین سرور (نه سرور مقصد) دست ${who} است. در حالت رله TCP و PROXY این سرور خودش روی همین پورت گوش می‌دهد و سرور مقصد فقط به پورت خودش وصل می‌شود. آن برنامه را روی این سرور متوقف کنید یا پورت دیگری فوروارد کنید.`;
+    }
     if (/address already in use|already used by another program|port is in use/i.test(e)) return "پورت روی یکی از دو سرور اشغال است و پورت آزاد دیگری هم پیدا نشد.";
     return e;
   }
@@ -2721,6 +3296,7 @@
     const all = j.results || [], running = j.status === "running";
     const done = all.filter((r) => rstatus(r) === "done");
     const best = j.kind === "bench" && !running ? done.find((r) => r.name !== "direct") : null;
+    const smartJob = j.kind === "smart";
     // For games: the lowest ping and jitter without loss, of the kinds that
     // carry UDP in the kernel (the results come sorted by speed).
     const game = best ? done.filter((r) => r.mode && GAME_MODES.includes(r.mode) && !r.loss).sort((a, b) => (a.ping_ms + a.jitter_ms) - (b.ping_ms + b.jitter_ms))[0] : null;
@@ -2742,9 +3318,12 @@
         <div><b class="nm"><i class="sd ${cls}"></i>${resultTitle(r)}</b><div class="faint small">${meta}</div>${moved}</div>
         ${bars}<div class="small ltr" style="text-align:end">${right}</div></div>`;
     };
-    return html`<div class="panel"><header><h2>${j.kind === "bench" ? "مقایسه با " : "تست تانل "}${j.target}</h2><span class="aside">${st}</span></header><div class="in stack">
+    return html`<div class="panel"><header><h2>${smartJob ? "ساخت تانل هوشمند تا " : j.kind === "bench" ? "مقایسه با " : "تست تانل "}${smartJob ? pname(j.target) || j.target : j.target}</h2><span class="aside">${st}</span></header><div class="in stack">
       ${j.error ? html`<div class="note bad">${j.error}</div>` : ""}
-      ${j.kind === "bench" && all.length ? html`<div class="progress"><div class="pl"><span>${running ? (n("checking") ? "بررسی اتصال همه با هم" : n("measuring") ? "اندازه‌گیری سرعت" : "در حال آماده‌سازی") : "نتیجه"}</span>
+      ${smartJob && j.status === "done" ? html`<div class="note ok">تانل هوشمند ساخته شد: بهترین پروتکل فعال است و رزرو کنارش آماده. ${(j.log || []).slice(-1)[0] || ""}
+        <button class="btn sm primary" data-act="go-tunnels">دیدن در تانل‌ها</button></div>` : ""}
+      ${smartJob && running ? html`<div class="note">همه‌ی پروتکل‌ها با تانل موقت تست می‌شوند؛ بعد بهترین ساخته می‌شود و یکی از خانواده‌ی دیگر رزروش می‌شود.</div>` : ""}
+      ${(j.kind === "bench" || smartJob) && all.length ? html`<div class="progress"><div class="pl"><span>${running ? (n("checking") ? "بررسی اتصال همه با هم" : n("measuring") ? "اندازه‌گیری سرعت" : "در حال آماده‌سازی") : "نتیجه"}</span>
           <span class="faint">${reached} از ${all.length} وصل شد · ${n("done")} اندازه‌گیری شد</span></div>
         <div class="pbar"><i style="transform:scaleX(${(finished / all.length).toFixed(3)})"></i></div></div>` : ""}
       ${best ? html`<div class="note ok">سریع‌ترین گزینه تا <b>${j.target}</b>: <b>${resultTitle(best)}</b>، دانلود ${fmtRate(best.down_bps)} و پینگ ${ms(best.ping_ms)}.
@@ -2762,9 +3341,9 @@
     return /-udp$/.test(r.name) && r.port ? `${b[1].replace(" روی UDP", "")} روی UDP ${r.port}` : b[1];
   };
 
-  async function startJob(kind, target, only) {
+  async function startJob(kind, target, only, extra) {
     try {
-      S.job = await api("POST", "jobs", { kind, target, only, seconds: S.speed.secs, streams: S.speed.streams });
+      S.job = await api("POST", "jobs", Object.assign({ kind, target, only, seconds: S.speed.secs, streams: S.speed.streams }, extra || {}));
       S.pv = {}; G.v = G.to = 0; G.phase = ""; G.seq = -1; G.hist = []; G.sig = ""; G.seen = {}; G.dur = S.speed.secs; G.cap = 1e9;
       if (S.drawer) S.drawer = null;
       location.hash = "#/speed";
@@ -2801,8 +3380,9 @@
     }
     if (S.job.status === "running") setTimeout(pollJob, 200);
     else {
-      toast(S.job.status === "done" ? "تست تمام شد" : S.job.error || "تست متوقف شد", S.job.status === "done" ? "ok" : "bad");
+      toast(S.job.status === "done" ? (S.job.kind === "smart" ? "تانل هوشمند ساخته شد" : "تست تمام شد") : S.job.error || "تست متوقف شد", S.job.status === "done" ? "ok" : "bad");
       rememberTest(S.job);
+      if (S.job.kind === "smart") refresh().then(draw);
     }
   }
 
@@ -2849,7 +3429,7 @@
     return html`<div class="panel"><header><h2>این سرور</h2></header><div class="in"><form data-form="node" class="stack">
       <div class="grid2"><div class="field"><label for="s-label">نام نمایشی</label><input id="s-label" class="input" name="label" dir="auto" maxlength="40" value="${ov.node.label || ""}" placeholder="${ov.node.name}"><span class="help">نامی که در پنل و منوها دیده می‌شود؛ هر زبانی، هر وقت. تانل‌ها را تغییر نمی‌دهد.</span></div>
       <div class="field"><label for="s-name">شناسه‌ی سرور</label><input id="s-name" class="input ltr" name="name" value="${ov.node.name}"><span class="help">در دستورهای اتصال و برای سرورهای دیگر. حروف کوچک انگلیسی، عدد و خط تیره؛ تا وقتی تانل دارد عوض نمی‌شود.</span></div>
-      <div class="field"><label for="s-ip">IP عمومی</label><input id="s-ip" class="input ltr" name="address" value="${ov.node.address}"><span class="help">سرورهای مقصد با این IP به این سرور وصل می‌شوند. با ذخیره‌ی IP تازه، تانل‌ها همین‌جا و روی همه‌ی سرورهای مقصد به IP جدید می‌روند.${ov.node.follows ? " اگر IP کارت شبکه‌ی سرور عوض شود، خودش ظرف حدود یک دقیقه IP جدید را پیدا و اعمال می‌کند." : ""}</span></div></div>
+      <div class="field"><label for="s-ip">IP عمومی</label><input id="s-ip" class="input ltr" name="address" value="${ov.node.address}"><span class="help">سرورهای مقصد با این IP به این سرور وصل می‌شوند. با ذخیره‌ی IP تازه، تانل‌ها همین‌جا و روی همه‌ی سرورهای مقصد به IP جدید می‌روند. اگر این سرور مقصدِ یک سرور اصلی است، آن سرور هم خبردار می‌شود و تانل‌هایی را که اینجا ساخته به IP جدید می‌برد.${ov.node.follows ? " اگر IP کارت شبکه‌ی سرور عوض شود، خودش ظرف حدود یک دقیقه IP جدید را پیدا و اعمال می‌کند." : ""}</span></div></div>
       ${ov.node.detected ? html`<div class="note warn">ترافیک این سرور از IP <b class="ltr">${ov.node.detected}</b> بیرون می‌رود، نه از IP ذخیره‌شده. اگر IP سرور عوض شده، همین را ذخیره کنید. <button type="button" class="btn sm" data-act="node-ip" data-ip="${ov.node.detected}">استفاده از این IP</button></div>` : ""}
       <div class="form-foot"><button class="btn primary" type="submit">ذخیره</button></div></form></div></div>`;
   }
@@ -2980,7 +3560,7 @@
   }
 
   // The Telegram bot (package telegram): alerts, reports and port lookups.
-  const TG_ALERTS = [["down", "قطعی یا افت شدید تانل"], ["recover", "سالم شدن دوباره"], ["restart", "ری‌استارت خودکار"], ["failover", "رفتن پورت‌ها به تانل پشتیبان"], ["cipher", "عوض شدن خودکار رمزنگاری"], ["quota", "تمام شدن حجم ماهانه"], ["port", "بسته و باز شدن پورت‌های فروخته"], ["upgrade", "ارتقای خودکار سرورهای مقابل"], ["guard", "خاموش شدن خودکار فایروال"], ["master", "فراموش شدن خودکار سرور اصلی خاموش"]];
+  const TG_ALERTS = [["down", "قطعی یا افت شدید تانل"], ["recover", "سالم شدن دوباره"], ["restart", "ری‌استارت خودکار"], ["failover", "رفتن پورت‌ها به تانل پشتیبان"], ["cipher", "عوض شدن خودکار رمزنگاری"], ["quota", "تمام شدن حجم ماهانه"], ["port", "بسته و باز شدن پورت‌های فروخته"], ["upgrade", "ارتقای خودکار سرورهای مقابل"], ["guard", "خاموش شدن خودکار فایروال"], ["master", "فراموش شدن خودکار سرور اصلی خاموش"], ["smart", "قطعی و نجات تانل هوشمند"]];
   const TG_EVERY = [["hourly", "هر ساعت"], ["daily", "هر روز"], ["weekly", "هر هفته (شنبه)"]];
   function setTelegram() {
     const v = S.tv;
@@ -3170,14 +3750,18 @@
     </div></div>`;
   }
 
+  // A restore on a server whose IP isn't the backup's: the tunnels move to
+  // the IP asked (the one found first by default).
+  const restoreMoves = (p) => !!(p && p.address && (p.here || (p.candidates || []).length) && p.address !== p.here);
   function setMaint() {
     const r = S.restore;
     const p = r && r.preview;
+    if (p && r.addr == null) r.addr = restoreMoves(p) ? (p.candidates || [])[0] || p.here || "" : "";
     return html`<div class="panel"><header><h2>پشتیبان</h2></header><div class="in stack">
         <p class="help" style="margin:0">همه‌ی تنظیمات، سرورها، تانل‌ها، کلید این سرور، آمار ترافیک، نمودارها و گواهی پنل در یک فایل. کلید و رمزها داخلش هست؛ فایل را جای امن نگه دارید.</p>
         <div><a class="btn" href="api/backup" download>${I.download(16)} دانلود پشتیبان</a></div></div></div>
       <div class="panel"><header><h2>بازگردانی</h2></header><div class="in stack">
-        <p class="help" style="margin:0">فایل پشتیبان را روی همین سرور یا یک سرور تازه (بعد از نصب NeoTunnel) بازگردانی کنید. روی سرور تازه، IP قدیمی در همه‌ی تانل‌ها با IP این سرور عوض می‌شود و سرورهای مقصد خودکار به‌روز می‌شوند؛ چون کلید سرور هم برمی‌گردد، لازم نیست آن‌ها را دوباره وصل کنید. ورود و پورت همین پنل عوض نمی‌شود.</p>
+        <p class="help" style="margin:0">فایل پشتیبان را روی همین سرور یا یک سرور تازه (بعد از نصب NeoTunnel) بازگردانی کنید. روی سرور تازه، IP قدیمی در همه‌ی تانل‌ها با IP این سرور (که قبل از بازگردانی می‌پرسد) عوض می‌شود و سرورهای مقصد خودکار به‌روز می‌شوند؛ چون کلید سرور هم برمی‌گردد، لازم نیست آن‌ها را دوباره وصل کنید. ورود و پورت همین پنل عوض نمی‌شود.</p>
         <label class="btn" style="align-self:flex-start">${I.sync(16)} انتخاب فایل پشتیبان<input type="file" accept=".json,application/json" data-act="restore-file" hidden></label>
         ${r && r.error ? html`<div class="note bad">${r.error}</div>` : ""}
         ${p ? html`<div class="note ${p.warnings && p.warnings.length ? "warn" : ""}"><dl class="kv">
@@ -3185,10 +3769,13 @@
             ${p.created ? html`<dt>تاریخ</dt><dd>${new Date(p.created).toLocaleString("fa-IR")}${p.version ? html` <span class="faint small ltr">${p.version}</span>` : ""}</dd>` : ""}
             <dt>تانل‌ها و فورواردها</dt><dd>${p.tunnels} تانل، ${p.forwards} فوروارد</dd>
             <dt>سرورهای مقصد</dt><dd class="ltr">${p.peers.length ? p.peers.join(", ") : "—"}</dd>
-            <dt>IP</dt><dd>${p.address && p.here && p.address !== p.here ? html`<span class="ltr">${p.address}</span> ← <span class="ltr">${p.here}</span> <span class="faint small">(در تانل‌ها عوض می‌شود)</span>` : html`<span class="ltr">${p.address || p.here || "—"}</span>`}</dd>
+            <dt>IP</dt><dd>${restoreMoves(p) ? html`<span class="ltr">${p.address}</span> ← <span class="ltr">${r.addr}</span> <span class="faint small">(در همه‌ی تانل‌ها عوض می‌شود)</span>` : html`<span class="ltr">${p.address || p.here || "—"}</span>`}</dd>
             ${p.domain ? html`<dt>دامنه‌ی پنل</dt><dd class="ltr">${p.domain}</dd>` : ""}</dl>
           ${(p.warnings || []).includes("no-key") ? html`<p style="margin:8px 0 0"><b>این پشتیبان کلید سرور را ندارد</b> (نسخه‌ی قدیمی). بعد از بازگردانی، سرورهای مقصد را با دستور اتصالشان دوباره وصل کنید.</p>` : ""}
-          ${(p.warnings || []).includes("managed-moved") ? html`<p style="margin:8px 0 0"><b>این پشتیبانِ یک سرور مقصد است</b> و IP آن عوض شده؛ بعد از بازگردانی، IP تازه را روی سرور اصلی (${(p.managed || []).join("، ")}) هم وارد کنید.</p>` : ""}</div>
+          ${restoreMoves(p) ? html`<div class="field" style="margin-top:10px"><label for="rs-ip">IP این سرور برای تانل‌ها</label>
+            <input id="rs-ip" class="input ltr" data-bind="restore.addr" value="${r.addr}" style="max-width:260px" autocomplete="off">
+            ${(p.candidates || []).length ? html`<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"><span class="faint small">پیدا شده روی این سرور:</span>${p.candidates.map((c) => html`<button type="button" class="btn sm ${c === r.addr ? "primary" : "ghost"}" data-act="restore-ip" data-ip="${c}"><span class="ltr">${c}</span></button>`)}</div>` : ""}
+            <span class="help">IP پشتیبان (<span class="ltr">${p.address}</span>) در همه‌ی تانل‌ها با این عوض می‌شود. اگر سرور پشت NAT است یا چند IP دارد، IP‌ای را بنویسید که سرورهای دیگر با آن به این سرور می‌رسند.${p.peers.length ? " سرورهای مقصد خودکار به‌روز می‌شوند." : ""}${(p.managed || []).length ? html` سرور اصلی (${p.managed.join("، ")}) هم خودکار خبردار می‌شود و تانل‌هایش را به IP جدید می‌برد (اگر نسخه‌ی ۱٫۰ به بعد باشد؛ وگرنه IP را آنجا در «نام، کشور و IP سرور» وارد کنید).` : ""}</span></div>` : ""}</div>
           <div class="form-foot"><button class="btn danger" data-act="restore" ${r.busy ? "disabled" : ""}>${I.sync(16)} ${r.busy ? "در حال بازگردانی…" : "بازگردانی روی این سرور"}</button><button class="btn ghost" data-act="restore-cancel">انصراف</button></div>` : ""}
       </div></div>
       <div class="panel"><header><h2>سرویس</h2></header><div class="in stack">
@@ -3811,10 +4398,180 @@
   function renameView() {
     const m = S.modal, t = m.kind === "tunnel" ? tunnel(m.name) : null, p = m.kind === "server" ? peer(m.name) : null;
     const cur = (t || p || {}).label || "";
-    return html`${modalHead(m.kind === "tunnel" ? "تغییر نام تانل" : "تغییر نام سرور")}<form data-form="label"><div class="body stack">
+    return html`${modalHead(m.kind === "tunnel" ? "تغییر نام تانل" : "نام، کشور و IP سرور")}<form data-form="label"><div class="body stack">
         <div class="field"><label for="r-label">نام نمایشی</label><input id="r-label" class="input" name="label" dir="auto" maxlength="40" value="${cur}" placeholder="${m.name}" autocomplete="off">
-        <span class="help">شناسه <span class="ltr">${m.name}</span> می‌ماند و تانل‌ها، کلیدها و پورت‌ها با همان کار می‌کنند؛ فقط نامی که در پنل می‌بینید عوض می‌شود.${m.kind === "tunnel" ? " سرور مقصد هم همین نام را می‌بیند." : ""} خالی بگذارید تا خود شناسه نشان داده شود.</span></div></div>
+        <span class="help">شناسه <span class="ltr">${m.name}</span> می‌ماند و تانل‌ها، کلیدها و پورت‌ها با همان کار می‌کنند؛ فقط نامی که در پنل می‌بینید عوض می‌شود.${m.kind === "tunnel" ? " سرور مقصد هم همین نام را می‌بیند." : ""} خالی بگذارید تا خود شناسه نشان داده شود.</span></div>
+        ${p ? html`<div class="field"><label for="r-cc">کشور (پرچم)</label><input id="r-cc" class="input ltr" name="country" maxlength="2" style="max-width:120px;text-transform:uppercase" value="${p.country_set ? p.country : ""}" placeholder="${p.country_auto || "خودکار"}" autocomplete="off">
+          <span class="help">${p.country_auto ? html`از روی IP سرور: ${flag(p.country_auto)} <span class="ltr">${p.country_auto}</span>. ` : "کشور هنوز از روی IP سرور تشخیص داده نشده. "}دو حرف لاتین، مثل <span class="ltr">DE</span> یا <span class="ltr">NL</span>؛ خالی یعنی همان تشخیص خودکار.</span></div>` : ""}
+        ${p ? html`<div class="field"><label for="r-ip">IP عمومی سرور</label><input id="r-ip" class="input ltr" name="address" value="${p.address}" autocomplete="off" style="max-width:260px">
+          <span class="help">اگر IP این سرور عوض شده (یا پشتیبانش را روی سرور تازه برگردانده‌اید)، IP جدید را بنویسید: تانل‌ها همین‌جا و روی خود سرور به IP جدید می‌روند. سرور با نسخه‌ی ۱٫۰ به بعد این را خودش خبر می‌دهد.</span></div>` : ""}</div>
       <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit">${I.check(16)} ذخیره</button></footer></form>`;
+  }
+
+  // Why a smart tunnel moved, in words.
+  const SMART_KINDS = { down: "قطعی", back: "برگشت", better: "بهتر", hand: "دستی", rescue: "نجات" };
+  function smartWhy(sw) {
+    if (!sw) return "";
+    const r = sw.reason || "", t = (n) => (tunnel(n) ? kindTitle(tunnel(n)) : n);
+    let m;
+    switch (sw.kind) {
+      case "down": return `${t(sw.from)} جواب نداد`;
+      case "back": return `${t(sw.to)} دوباره پیوسته جواب می‌دهد`;
+      case "hand": return r.startsWith("pinned") ? "قفل دستی روی این عضو" : "ترتیب دستی عوض شد";
+      case "rescue": return `هیچ عضوی جواب نمی‌داد؛ عضو تازه‌ی ${t(sw.to)} ساخته شد`;
+      case "better":
+        if ((m = r.match(/p95 (\d+) ms instead of (\d+)/))) return `پینگ p95 ${m[1]} به‌جای ${m[2]} میلی‌ثانیه`;
+        if ((m = r.match(/ping: (\d+) ms instead of (\d+)/))) return `پینگ ${m[1]} به‌جای ${m[2]} میلی‌ثانیه`;
+        if ((m = r.match(/faster: (\d+) Mbit\/s instead of (\d+)/))) return `سرعت ${m[1]} به‌جای ${m[2]} مگابیت`;
+        if ((m = r.match(/loss: ([\d.]+)% instead of ([\d.]+)/))) return `افت ${m[1]}٪ به‌جای ${m[2]}٪`;
+    }
+    return r.replace(/ stopped passing traffic$/, " ترافیک رد نکرد");
+  }
+  // How long the active member may stay silent, by profile (smart.RatesOf).
+  const smartSense = (profile) => profile === "gaming"
+    ? [["fast", "سریع (حدود ۰٫۶ ثانیه)"], ["", "معمولی (حدود ۱ ثانیه)"], ["careful", "محتاط (حدود ۱۰ ثانیه)"]]
+    : [["fast", "سریع (حدود ۱ ثانیه)"], ["", "معمولی (حدود ۳ ثانیه)"], ["careful", "محتاط (حدود ۱۰ ثانیه)"]];
+
+  // A smart tunnel's history: how the active member did over a day or a
+  // week, which member carried the traffic when, and every move with why.
+  const SMART_COLORS = ["var(--accent)", "#5b9cff", "#4cc38a", "#c084fc", "#f2c14e", "#2dd4bf"];
+  async function loadSmartHist(name, range) {
+    const m = S.modal;
+    m.hist = { range, loading: true };
+    drawModal();
+    let h;
+    try { h = await api("GET", `smart/${encodeURIComponent(name)}/history?range=${range}`); } catch (e) { h = { error: e.message || String(e) }; }
+    if (S.modal === m && m.hist.range === range) { m.hist = Object.assign({ range, at: Date.now() }, h); drawModal(); }
+  }
+  function smartHist(g) {
+    const m = S.modal, range = (m.hist && m.hist.range) || "24h";
+    if (!m.hist || (!m.hist.loading && m.hist.at && Date.now() - m.hist.at > 60000)) queueMicrotask(() => loadSmartHist(g.name, range));
+    const h = m.hist || { loading: true }, t = (n) => (tunnel(n) ? kindTitle(tunnel(n)) : n);
+    const seg = html`<div class="seg sm">${[["24h", "۲۴ ساعت"], ["7d", "۷ روز"]].map(([v, l]) => html`<button type="button" class="${range === v ? "on" : ""}" data-act="smart-hist" data-name="${g.name}" data-range="${v}" aria-pressed="${range === v}">${l}</button>`)}</div>`;
+    const head = html`<div class="row" style="gap:10px"><span class="lbl" style="margin:0">کیفیت و جابه‌جایی‌ها</span><span class="grow"></span>${seg}</div>`;
+    if (h.loading && !h.points) return html`<div class="sm-histbox">${head}<div class="muted small">در حال خواندن…</div></div>`;
+    if (h.error) return html`<div class="sm-histbox">${head}<div class="bad small">${h.error}</div></div>`;
+    const pts = h.points || [], sws = h.switches || [], s = h.summary || {};
+    const names = g.members.slice();
+    for (const p of pts) for (const n of [p.a, ...Object.keys(p.m || {})]) if (n && !names.includes(n)) names.push(n);
+    const color = (n) => SMART_COLORS[names.indexOf(n) % SMART_COLORS.length];
+    const span = range === "7d" ? 7 * 86400 : 86400, now = Math.floor(Date.now() / 1000), since = now - span;
+    const when = (u) => new Date(u * 1000).toLocaleString("fa-IR", range === "7d" ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+    const W = 720, H = 120, LB = 26, step = h.step || 300;
+    const x = (u) => Math.max(0, Math.min(W, ((u - since) / span) * W));
+    const act = (p) => (p.m && p.m[p.a]) || {};
+    const pings = pts.map((p) => (act(p).g ? act(p).avg : null)).filter((v) => v != null);
+    const top = Math.max(20, Math.ceil((Math.max(0, ...pings) * 1.15) / 10) * 10);
+    const y = (v) => H - LB - 4 - (v / top) * (H - LB - 12);
+    let line = "", gap = true, bars = "", strip = "", hits = "", downs = "";
+    for (const p of pts) {
+      const a = act(p), x1 = x(p.t - (p.st || step)), x2 = x(p.t), wd = Math.max(1, x2 - x1);
+      if (a.g) { line += `${gap ? "M" : "L"}${((x1 + x2) / 2).toFixed(1)} ${y(a.avg).toFixed(1)}`; gap = false; } else gap = true;
+      const loss = a.s ? (100 * (a.s - a.g)) / a.s : 0;
+      if (loss > 0) { const bh = Math.max(2, Math.min(LB - 6, (loss / 20) * (LB - 6))); bars += `<rect class="ls" x="${x1.toFixed(1)}" y="${(H - bh).toFixed(1)}" width="${wd.toFixed(1)}" height="${bh.toFixed(1)}"/>`; }
+      if (p.dn) downs += `<rect class="dn" x="${x1.toFixed(1)}" y="0" width="${Math.max(2, (p.dn / (p.st || step)) * wd).toFixed(1)}" height="${H - LB}"/>`;
+      strip += `<rect x="${x1.toFixed(1)}" y="${H - LB + 2}" width="${(wd + 0.6).toFixed(1)}" height="5" fill="${color(p.a)}"/>`;
+      const tip = `${when(p.t)} · ${t(p.a)}${a.g ? ` · ${Math.round(a.avg)} ms` : " · جواب نداد"}${loss ? ` · افت ${loss.toFixed(1)}٪` : ""}${p.dn ? ` · ${p.dn} ثانیه بی‌تانل` : ""}`;
+      hits += `<rect class="hit" x="${x1.toFixed(1)}" y="0" width="${wd.toFixed(1)}" height="${H}"><title>${esc(tip)}</title></rect>`;
+    }
+    const marks = sws.map((w) => `<line class="sw ${w.kind === "down" || w.kind === "rescue" ? "bad" : ""}" x1="${x(w.at).toFixed(1)}" x2="${x(w.at).toFixed(1)}" y1="0" y2="${H - LB}"/>`).join("");
+    const grid = [0.5, 1].map((f) => `<line class="gl" x1="0" x2="${W}" y1="${y(top * f).toFixed(1)}" y2="${y(top * f).toFixed(1)}"/>`).join("");
+    const chart = pts.length ? raw(`<svg class="sm-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="پینگ و افت عضو فعال">${grid}${downs}${bars}<path class="pl" d="${line}"/>${marks}${strip}${hits}</svg>`) : "";
+    const ticks = [since, since + span / 2, now].map(when);
+    const kinds = Object.entries(s.by_kind || {}).map(([k, n]) => `${n} ${SMART_KINDS[k] || k}`).join("، ");
+    const chip = (v, l, cls = "") => html`<div class="sm-kpi ${cls}"><b>${v}</b><span>${l}</span></div>`;
+    const upCls = s.up >= 99.9 ? "ok" : s.up >= 99 ? "" : "bad";
+    // Rounded down: a minute without a tunnel never shows as 100%.
+    const fmtUp = (v) => { if (v >= 100) return "100٪"; const d = v >= 99 ? 2 : 1, f = 10 ** d; return `${(Math.floor((v || 0) * f) / f).toFixed(d)}٪`; };
+    return html`<div class="sm-histbox">${head}
+      ${!pts.length ? html`<div class="muted small">هنوز تاریخچه‌ای نیست؛ هر ۵ دقیقه یک نقطه ثبت می‌شود.</div>` : html`
+      <div class="sm-kpis">${chip(fmtUp(s.up), "زمان وصل بودن", upCls)}${chip(s.switches || 0, kinds ? `جابه‌جایی (${kinds})` : "جابه‌جایی")}${chip(s.active_avg_ms ? ms(s.active_avg_ms) : "-", "پینگ عضو فعال")}${chip(`${(s.active_loss || 0).toFixed(1)}٪`, "افت عضو فعال", s.active_loss >= 3 ? "bad" : "")}</div>
+      <div class="sm-chartwrap"><span class="sm-ytop ltr">${top} ms</span>${chart}<div class="sm-ticks"><span>${ticks[0]}</span><span>${ticks[1]}</span><span>اکنون</span></div></div>
+      <div class="sm-legend"><span><i class="pl"></i>پینگ عضو فعال</span><span><i class="ls"></i>افت</span><span><i class="sw"></i>جابه‌جایی</span>${s.down_s ? html`<span><i class="dn"></i>بی‌تانل (${Math.round(s.down_s)} ثانیه)</span>` : ""}</div>
+      <div class="tbl-wrap"><table class="t sm-mt"><thead><tr><th>عضو</th><th>سهم از زمان</th><th>پینگ</th><th>افت</th><th>بدترین p95</th></tr></thead><tbody>
+        ${(s.members || []).map((x) => html`<tr><td><i class="sw-dot" style="background:${color(x.name)}"></i>${t(x.name)}${g.members.includes(x.name) ? "" : html` <span class="faint small">(حذف‌شده)</span>`}</td><td class="ltr">${x.share.toFixed(x.share > 0 && x.share < 1 ? 1 : 0)}٪</td><td class="ltr">${x.got ? ms(x.avg_ms) : "-"}</td><td class="ltr ${x.loss >= 3 ? "bad" : ""}">${x.sent ? x.loss.toFixed(1) + "٪" : "-"}</td><td class="ltr">${x.p95_ms ? ms(x.p95_ms) : "-"}</td></tr>`)}
+      </tbody></table></div>`}
+      ${sws.length ? html`<ul class="sm-hist scroll">${sws.slice().reverse().slice(0, 60).map((w) => html`<li><span class="faint small" title="${new Date(w.at * 1000).toLocaleString("fa-IR")}">${when(w.at)}</span><span class="tag ${w.kind === "down" || w.kind === "rescue" ? "bad" : ""}">${SMART_KINDS[w.kind] || "جابه‌جایی"}</span><span><bdi>${t(w.from)}</bdi> ← <bdi>${t(w.to)}</bdi></span><span class="faint small">${smartWhy(w)}</span></li>`)}</ul>` : html`<div class="muted small">در این ${range === "7d" ? "هفته" : "روز"} جابه‌جایی نشده.</div>`}
+    </div>`;
+  }
+
+  // A smart tunnel's members in order (drag or arrows, pin), what each does
+  // now, and its history.
+  function smartView() {
+    const m = S.modal, g = smartOf(m.name);
+    if (!g) return html`${modalHead("تانل هوشمند")}<div class="body muted">این تانل هوشمند دیگر وجود ندارد.</div>`;
+    if (!m.order || m.order.length !== g.members.length || m.order.some((n) => !g.members.includes(n))) m.order = g.members.slice();
+    const changed = m.order.join() !== g.members.join(), own = g.owned;
+    const stat = (n) => (g.stats || []).find((x) => x.name === n) || {};
+    const row = (n, i) => {
+      const x = stat(n), tn = tunnel(n), st = !x.probed ? "" : x.answers ? "ok" : "bad";
+      const sp = x.down || x.up ? `${fmtRate(Math.min(x.down || x.up, x.up || x.down))}` : "";
+      return html`<li class="sm-row ${n === g.active ? "on" : ""}" ${own ? raw(`draggable="true" data-drag="${esc(n)}"`) : ""} data-key="smr-${n}">
+        ${own ? html`<span class="sm-grip" aria-hidden="true">⋮⋮</span>` : ""}<span class="sm-rank">${i + 1}</span>
+        <div class="sm-who"><b>${tn ? kindTitle(tn) : n}</b><small class="faint ltr">${n}${x.test ? " · " + x.test : ""}</small></div>
+        <span class="role ${n === g.active ? "act" : "bk"}">${n === g.active ? "فعال" : "رزرو"}</span>
+        ${g.pinned === n ? html`<span class="tag">قفل</span>` : ""}
+        <span class="sm-num ${st}">${!x.probed ? "…" : x.answers ? ms(x.ping_ms) : "جواب نمی‌دهد"}</span>
+        <span class="sm-num faint hide-sm" title="پینگ p95 و افت در ۵ دقیقه‌ی اخیر">${x.probed && x.p95_ms ? "p95 " + ms(x.p95_ms) : ""}${x.probed && x.loss ? ` · افت ${x.loss.toFixed(1)}٪` : ""}</span>
+        <span class="sm-num faint hide-sm ltr" title="آخرین تست سرعت">${sp}</span>
+        ${own ? html`<span class="sm-acts"><button type="button" class="btn sm ghost icon" data-act="smart-mv" data-name="${n}" data-d="-1" ${i ? "" : "disabled"} aria-label="بالاتر">▲</button><button type="button" class="btn sm ghost icon" data-act="smart-mv" data-name="${n}" data-d="1" ${i < m.order.length - 1 ? "" : "disabled"} aria-label="پایین‌تر">▼</button>
+          <button type="button" class="btn sm ghost" data-act="smart-pin" data-name="${g.name}" data-member="${g.pinned === n ? "" : n}" title="${g.pinned === n ? "برداشتن قفل" : "ترجیح این عضو؛ اگر قطع شود باز هم روی رزرو می‌رود"}">${g.pinned === n ? "برداشتن قفل" : "قفل"}</button></span>` : ""}
+      </li>`;
+    };
+    const banned = Object.entries(g.banned || {});
+    return html`${modalHead(html`${I.bolt(16)} ${g.label || g.name}`, html`<span class="tag">${smartProfile(g.profile)}</span>${g.dup ? html`<span class="tag" title="هر بسته‌ی کوچک UDP (بازی، تماس) هم‌زمان از عضو فعال و یک رزرو می‌رود">ارسال دوتایی</span>` : ""}`)}<div class="body stack">
+      <div class="help">IP ثابت این سرور <span class="ltr">${g.addr}</span> و سرور مقابل <span class="ltr">${g.far_addr}</span>. هر عضو جدا پروب می‌شود؛ اگر عضو فعال ${g.profile === "gaming" ? "حدود ۱ ثانیه" : "حدود ۳ ثانیه"} جواب ندهد، ترافیک روی اولین رزرو سالم می‌رود.</div>
+      ${own ? html`<div class="help">ترتیب اولویت: بکشید یا با فلش‌ها جابه‌جا کنید.${g.manual ? " ترتیب دستی است؛ تست‌ها فقط پیشنهاد می‌دهند." : ""}</div>` : html`<div class="help">این تانل هوشمند را ${g.master || "سرور اصلی"} ساخته و آنجا تغییر می‌کند.</div>`}
+      <ol class="sm-list" data-drop="${g.name}">${m.order.map(row)}</ol>
+      ${changed ? html`<div class="row"><span class="grow"></span><button class="btn ghost sm" data-act="smart-order-reset">برگرداندن</button><button class="btn primary sm" data-act="smart-order-save" data-name="${g.name}">ذخیره‌ی ترتیب</button></div>` : ""}
+      ${banned.length ? html`<div class="help">کنار گذاشته‌شده (قطع شده بودند): ${banned.map(([p, u], i) => html`${i ? "، " : ""}<span class="ltr">${p}</span> تا ساعت ${new Date(u * 1000).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" })}`)}. بعد دوباره امتحان می‌شوند.</div>` : ""}
+      ${smartHist(g)}
+      ${g.tested ? html`<div class="help">آخرین تست سرعت رزروها: ${ago(g.tested)}.</div>` : ""}
+    </div>
+    <footer>${own ? html`<button class="btn ghost" data-act="smart-settings" data-name="${g.name}">تنظیمات پیشرفته</button>` : ""}<span class="grow"></span><button class="btn" data-act="close">بستن</button></footer>`;
+  }
+
+  // A smart tunnel's settings besides its members.
+  function smartSettingsView() {
+    const g = smartOf(S.modal.name);
+    if (!g) return html`${modalHead("تنظیمات")}<div class="body muted">این تانل هوشمند دیگر وجود ندارد.</div>`;
+    const c = g.settings || {};
+    const opt = (v, l, cur) => html`<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${l}</option>`;
+    return html`${modalHead("تنظیمات " + (g.label || g.name))}<form data-form="smart-settings"><div class="body stack">
+      <div class="grid2"><div class="field"><label for="ss-label">نام نمایشی</label><input id="ss-label" class="input" name="label" dir="auto" maxlength="40" value="${c.label || ""}" autocomplete="off"></div>
+      <div class="field"><label for="ss-res">رزرو آماده</label><select id="ss-res" class="input" name="reserves">${opt(1, "۱ رزرو", c.reserves)}${opt(2, "۲ رزرو", c.reserves)}</select></div></div>
+      <div class="field"><span class="lbl">پروفایل</span><div class="seg" role="radiogroup">${SMART_PROFILES.map(([k, l, d]) => html`<label class="nx-radio" title="${d}"><input type="radio" name="profile" value="${k}" ${(c.profile || "balanced") === k ? "checked" : ""}>${l}</label>`)}</div>
+        <span class="help">گیمینگ عضو فعال را ۵ بار در ثانیه پروب می‌کند و به عضو کم‌پینگ‌تر (p95) می‌رود.</span></div>
+      <div class="grid2"><div class="field"><label for="ss-sense">حساسیت تشخیص قطعی</label><select id="ss-sense" class="input" name="sense">${smartSense(c.profile).map(([v, l]) => opt(v, l, c.sense || ""))}</select><span class="help">زمان‌ها برای پروفایل ذخیره‌شده است.</span></div>
+      <div class="field"><label for="ss-back" title="عضو اصلی: اولی در ترتیب، عضو قفل‌شده، یا عضوی که به‌خاطر بهتر بودن انتخاب شد">مکث برگشت به عضو اصلی (ثانیه)</label><input id="ss-back" class="input ltr" name="back_after" type="number" min="0" max="3600" value="${c.back_after || 60}"></div></div>
+      <div class="grid2"><div class="field"><label for="ss-te">تست سرعت سبک رزروها</label><select id="ss-te" class="input" name="test_every">${opt(-1, "خاموش", c.test_every)}${opt(3, "هر ۳ ساعت", c.test_every)}${opt(0, "هر ۶ ساعت", c.test_every)}${opt(12, "هر ۱۲ ساعت", c.test_every)}${[-1, 0, 3, 12].includes(c.test_every || 0) ? "" : opt(c.test_every, `هر ${c.test_every} ساعت`, c.test_every)}</select></div>
+      <div class="field"><label for="ss-mb">سقف حجم تست در روز (مگابایت)</label><input id="ss-mb" class="input ltr" name="test_mb" type="number" min="0" max="100000" value="${c.test_mb || 200}"></div></div>
+      <div class="field"><label for="ss-dup">ارسال دوتایی بسته‌های بازی و تماس</label><select id="ss-dup" class="input" name="dup">${opt("", "خودکار (روشن برای پروفایل گیمینگ)", c.dup || "")}${opt("on", "روشن", c.dup || "")}${opt("off", "خاموش", c.dup || "")}</select>
+        <span class="help">هر بسته‌ی کوچک UDP (بازی، تماس صوتی) هم‌زمان از عضو فعال و یک رزرو می‌رود و سرور مقابل اولی را نگه می‌دارد. اگر عضو فعال قطع شود هیچ بسته‌ای گم نمی‌شود و افت دو مسیر در هم ضرب می‌شود. هزینه: دو برابر حجم همین بسته‌های کوچک؛ دانلود و وب دوتایی نمی‌شوند.</span></div>
+      <label class="check"><input type="checkbox" name="stick" ${c.stick ? "checked" : ""}> روی عضو قفل‌شده بماند حتی اگر قطع شد (پیش‌فرض: نه)</label>
+      ${c.manual ? html`<label class="check"><input type="checkbox" name="manual" checked> ترتیب دستی (بردارید تا ترتیب دوباره با تست‌ها باشد)</label>` : ""}
+      <div class="field"><label for="ss-deny">پروتکل‌های ممنوع</label><input id="ss-deny" class="input ltr" name="deny" value="${(c.deny || []).join(", ")}" placeholder="gre, ipip" autocomplete="off"><span class="help">از این‌ها عضو تازه ساخته نمی‌شود: 6to4، 6to4-udp، 6to4-gre، gre، ipip، wireguard، tcp.</span></div>
+    </div>
+    <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="smart-open" data-name="${g.name}">بازگشت</button><button class="btn primary" type="submit">ذخیره</button></footer></form>`;
+  }
+
+  // A smart tunnel to a server: a name, what "best" means, and how many
+  // reserves; the rest has defaults.
+  function smartNewView() {
+    const m = S.modal, p = peer(m.peer), cc = ((p && p.country) || "").toLowerCase();
+    let name = cc || m.peer.slice(0, 8);
+    for (let i = 2; smartOf(name) || tunnel(name); i++) name = (cc || m.peer.slice(0, 8)) + i;
+    return html`${modalHead("ساخت تانل هوشمند تا " + (p ? plabel(p) : m.peer))}<form data-form="smart-new"><div class="body stack">
+        <div class="help">همه‌ی پروتکل‌ها با تانل موقت تست می‌شوند (حدود یک تا دو دقیقه). بهترین، تانل فعال می‌شود و بعدی، ترجیحاً از خانواده‌ی دیگر، رزرو آماده. یک جفت IP ثابت هم می‌گیرد که با عوض شدن تانل فعال عوض نمی‌شود.</div>
+        <div class="grid2"><div class="field"><label for="sm-name">شناسه</label><input id="sm-name" class="input ltr" name="name" value="${name}" maxlength="10" pattern="[a-z0-9][a-z0-9-]{0,9}" required autocomplete="off"><span class="help">حروف کوچک انگلیسی، عدد و خط تیره.</span></div>
+        <div class="field"><label for="sm-label">نام نمایشی</label><input id="sm-label" class="input" name="label" dir="auto" maxlength="40" placeholder="${p && p.country ? p.country : ""}" autocomplete="off"></div></div>
+        <div class="field"><span class="lbl">پروفایل</span><div class="seg" role="radiogroup">${SMART_PROFILES.map(([k, l, d], i) => html`<label class="nx-radio" title="${d}"><input type="radio" name="profile" value="${k}" ${i ? "" : "checked"}>${l}</label>`)}</div>
+          <span class="help">متعادل: سرعت و پینگ با هم. سرعت: بیشترین سرعت. گیمینگ: کمترین پینگ و جیتر، بدون افت.</span></div>
+        <div class="grid2"><div class="field"><label for="sm-res">رزرو آماده</label><select id="sm-res" class="input" name="reserves"><option value="1">۱ رزرو</option><option value="2">۲ رزرو</option></select></div>
+        <div class="field"><label for="sm-fwd">فوروارد پورت (اختیاری)</label><input id="sm-fwd" class="input ltr" name="forward" placeholder="443,8443" autocomplete="off"></div></div>
+        <label class="check"><input type="checkbox" name="quick"> فقط بررسی اتصال، بدون تست سرعت (سریع‌تر؛ کمترین پینگ برنده است)</label>
+      </div>
+      <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit">${I.bolt(16)} تست و ساخت</button></footer></form>`;
   }
 
   // A removed server that couldn't be told to drop our tunnels.
@@ -3836,7 +4593,7 @@
   // data-bind paths: "wiz.port", "form.ports", "tset.<name>.mtu", "fwdEdit.<k>.mode", "defs.padding".
   function setPath(path, value) {
     const parts = path.split(".");
-    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid };
+    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, nx: S.nx, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid, restore: S.restore };
     let obj = roots[parts[0]];
     if (!obj) return;
     if (parts[0] === "fwdEdit") { obj = obj[parts.slice(1, -1).join(".")]; if (!obj) return; obj[parts[parts.length - 1]] = value; return; }
@@ -3867,9 +4624,14 @@
     if (t.dataset.act === "nx-kind") {
       const f = S.nx.form, auto = (k) => (NX_KINDS.find((x) => x[0] === k) || [k, k])[1];
       const name = t.form && t.form.name ? t.form.name.value : f.name;
-      f.name = !name || name === auto(f.kind) ? auto(t.value) : name; f.kind = t.value; f.region = t.value === "opera" ? "EU" : ""; drawModal();
+      f.name = !name || name === auto(f.kind) ? auto(t.value) : name; f.kind = t.value; f.region = t.value === "opera" ? "EU" : t.value === "hola" ? "US" : ""; drawModal();
     }
     if (t.dataset.act === "nx-svc-on") nxAct(() => nxApi("PUT", "services/" + t.dataset.id, { enabled: t.checked }), t.checked ? "روشن شد" : "خاموش شد").then(() => { if (S.modal) drawModal(); });
+    if (t.dataset.act === "nx-rt-on") nxRtEdit((d) => { d.rules[+t.dataset.i].disabled = !t.checked; });
+    if (t.dataset.act === "nx-rt-target") nxRtEdit((d) => { d.rules[+t.dataset.i].target = t.value; });
+    if (t.dataset.act === "nx-rt-other") nxRtEdit((d) => { d.other = t.value; });
+    if (t.dataset.act === "nx-rt-allow") nxRtEdit((d) => { d.allow_private = t.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean); });
+    if (t.dataset.act === "nx-px-mode") { const b = t.form && t.form.querySelector(".nx-px-exit"); if (b) b.hidden = t.value !== "exit"; }
     if (t.dataset.act === "nx-mx-smart") { S.nx.mx.smart = t.checked; S.nx.mx.out = null; draw(); }
     if (t.dataset.act === "nx-cat") { S.nx.mx.cats[t.dataset.cat] = t.value; S.nx.mx.out = null; }
     if (t.dataset.act === "forget-days") api("POST", "settings/forget-masters", { days: +t.value }).then(() => refresh()).then(() => toast("ذخیره شد"), (e) => toast(e.message, "bad"));
@@ -3941,8 +4703,28 @@
         reportChange(ch, moved && (ch.peers || []).length ? "IP جدید ذخیره شد و تانل‌ها به آن رفتند" : "ذخیره شد");
       }
       if (form === "label") {
-        const m = S.modal, ch = await api("POST", "labels", { kind: m.kind, name: m.name, label: d.label });
+        const m = S.modal, p = m.kind === "server" ? peer(m.name) : null;
+        if (p && "country" in d && d.country.trim().toUpperCase() !== (p.country_set ? p.country : "")) await api("POST", "labels", { kind: "server-country", name: m.name, label: d.country.trim() || "auto" });
+        if (p && d.address && d.address.trim() !== p.address) {
+          const ch = await api("POST", `peers/${encodeURIComponent(m.name)}/address`, { address: d.address.trim() });
+          reportChange(ch, "IP سرور عوض شد و تانل‌ها به آن رفتند");
+        }
+        const ch = await api("POST", "labels", { kind: m.kind, name: m.name, label: d.label });
         closeModal(); await refresh(); reportChange(ch, "نام ذخیره شد"); return;
+      }
+      if (form === "smart-settings") {
+        const g = smartOf(S.modal.name);
+        const list = (v) => (v || "").split(/[\s,،]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const set = { label: (d.label || "").trim(), profile: d.profile || "balanced", reserves: +d.reserves || 1, sense: d.sense || "", back_after: +d.back_after || 0,
+          stick: !!d.stick, test_every: +d.test_every, test_mb: +d.test_mb || 0, allow: (g.settings || {}).allow || [], deny: list(d.deny), manual: !!d.manual, dup: d.dup || "" };
+        const ch = await api("POST", "smart/" + encodeURIComponent(g.name) + "/settings", set);
+        await refresh(); reportChange(ch, "تنظیمات تانل هوشمند ذخیره شد"); openModal(smartView, { name: g.name, wide: true }); return;
+      }
+      if (form === "smart-new") {
+        const peerName = S.modal.peer;
+        closeModal();
+        await startJob("smart", peerName, null, { smart: { name: d.name.trim(), label: (d.label || "").trim(), profile: d.profile || "", reserves: +d.reserves || 0, quick: !!d.quick, forward: (d.forward || "").trim() } });
+        return;
       }
       if (form === "user") { await api("POST", "settings/user", { user: d.user.trim() }); toast("نام کاربری عوض شد"); }
       if (form === "password") {
@@ -4236,6 +5018,33 @@
       catch (e) { toast(e.message, "bad"); }
     },
     rename(el) { openModal(renameView, { kind: el.dataset.kind, name: el.dataset.name }); },
+    "go-tunnels"() { S.drawer = null; location.hash = "#/tunnels"; draw(); },
+    "smart-new"(el) { openModal(smartNewView, { peer: el.dataset.peer }); },
+    "smart-open"(el) { openModal(smartView, { name: el.dataset.name, wide: true }); },
+    "smart-hist"(el) { loadSmartHist(el.dataset.name, el.dataset.range); },
+    "smart-settings"(el) { openModal(smartSettingsView, { name: el.dataset.name, passive: true }); },
+    "smart-mv"(el) {
+      const o = S.modal.order, i = o.indexOf(el.dataset.name), j = i + +el.dataset.d;
+      if (i < 0 || j < 0 || j >= o.length) return;
+      [o[i], o[j]] = [o[j], o[i]]; drawModal();
+    },
+    "smart-order-reset"() { S.modal.order = null; drawModal(); },
+    async "smart-order-save"(el) {
+      const g = smartOf(el.dataset.name);
+      try { const ch = await api("POST", "smart/" + encodeURIComponent(g.name) + "/order", { members: S.modal.order, pinned: g.pinned || "" }); S.modal.order = null; await refresh(); reportChange(ch, "ترتیب ذخیره شد؛ اگر عضو اول سالم باشد ترافیک همین الان رویش می‌رود"); drawModal(); } catch (e) { toast(e.message, "bad"); }
+    },
+    async "smart-pin"(el) {
+      const g = smartOf(el.dataset.name);
+      try { const ch = await api("POST", "smart/" + encodeURIComponent(g.name) + "/order", { members: null, pinned: el.dataset.member }); await refresh(); reportChange(ch, el.dataset.member ? "قفل شد؛ وقتی جواب بدهد ترافیک رویش می‌رود" : "قفل برداشته شد"); drawModal(); } catch (e) { toast(e.message, "bad"); }
+    },
+    async "smart-suggest"(el) {
+      try { const ch = await api("POST", "smart/" + encodeURIComponent(el.dataset.name) + "/suggest", { accept: !!el.dataset.accept }); await refresh(); reportChange(ch, el.dataset.accept ? "ترتیب عوض شد" : "پیشنهاد کنار گذاشته شد"); } catch (e) { toast(e.message, "bad"); }
+    },
+    async "smart-rm"(el) {
+      const g = smartOf(el.dataset.name);
+      if (!g || !confirm(`تانل هوشمند ${g.label || g.name} با ${g.members.length} تانل عضو و پورت‌های فورواردشده‌اش روی هر دو سرور حذف شود؟`)) return;
+      try { const ch = await api("DELETE", "smart/" + encodeURIComponent(g.name)); await refresh(); reportChange(ch, "تانل هوشمند حذف شد"); } catch (e) { toast(e.message, "bad"); }
+    },
     "del-tunnel"(el) {
       const n = el.dataset.name, fs = S.ov.forwards || [];
       const moved = fs.filter((f) => f.tunnel === n && f.backup).map((f) => html`<span class="ltr">${f.ports}</span> به ${tlabel(f.backup)}`);
@@ -4255,6 +5064,14 @@
       } catch (e) { toast(e.message, "bad"); }
     },
     "forget-master"(el) { const n = el.dataset.name, m = masters().find((x) => x.name === n) || {}; openModal(() => confirmView("جدا شدن از " + n, html`<b>${n}</b> روی این سرور فراموش و <b>${m.tunnels || 0} تانل</b> و فورواردهایش همین‌جا حذف شوند؟ این برای سروری است که دیگر نیست یا در دسترس نیست. اگر هنوز کار می‌کند، برای مدیریت دوباره باید از نو وصل شود.`, "forget-master-go", { name: n }, "جدا شدن")); },
+    tfilter(el) { S.tfilter = el.dataset.value; draw(); },
+    tview(el) { S.tview = store("nt.tview", el.dataset.value); draw(); },
+    tfold(el) { const k = el.dataset.key, f = S.tfold || []; S.tfold = f.includes(k) ? f.filter((x) => x !== k) : f.concat(k); store("nt.tfold", JSON.stringify(S.tfold)); draw(); },
+    "gone-dismiss"(el, e) { if (e) e.preventDefault(); const n = el.dataset.name; openModal(() => confirmView("بستن پیام " + n, html`دیگر منتظر <b>${n}</b> نمی‌مانیم. اگر آن سرور هنوز روشن است، تانل‌هایش روی خودش می‌مانند تا روی آن <span class="ltr">master forget</span> اجرا شود.`, "gone-dismiss-go", { name: n }, "بستن پیام")); },
+    async "gone-dismiss-go"(el) {
+      try { await api("DELETE", `gone/${encodeURIComponent(el.dataset.name)}`); closeModal(); await refresh(); toast("پیام بسته شد"); }
+      catch (e) { toast(e.message, "bad"); }
+    },
     async "forget-master-go"(el) {
       try { const ch = await api("POST", `masters/${encodeURIComponent(el.dataset.name)}/forget`); closeModal(); await refresh(); reportChange(ch, "از " + el.dataset.name + " جدا شد"); }
       catch (e) { toast(e.message, "bad"); }
@@ -4406,6 +5223,7 @@
     async "cert-custom"() { await certSave({ mode: "custom", domain: S.ce.domain.trim(), cert: S.ce.cert, key: S.ce.key }, "گواهی ذخیره شد"); },
     async "cert-self"() { await certSave({ mode: "self" }, "پنل دوباره با گواهی خودامضا و IP باز می‌شود"); },
     "restore-cancel"() { S.restore = null; draw(); },
+    "restore-ip"(el) { S.restore.addr = el.dataset.ip; draw(); },
     restore() {
       const p = S.restore.preview;
       openModal(() => confirmView("بازگردانی پشتیبان", html`تنظیمات، تانل‌ها و کلید این سرور با پشتیبانِ <b class="ltr">${p.node}</b> جایگزین می‌شود و سرویس ری‌استارت می‌شود. ادامه می‌دهید؟`, "restore-go", {}, "بازگردانی", I.sync));
@@ -4413,7 +5231,8 @@
     async "restore-go"() {
       const r = S.restore; r.busy = true; closeModal(); draw();
       try {
-        const res = await apiUpload("backup/restore", r.text);
+        const res = await apiUpload("backup/restore" + (restoreMoves(r.preview) && r.addr ? "?address=" + encodeURIComponent(r.addr.trim()) : ""), r.text);
+        if (res.moved && (res.told || []).length) toast(`${res.told.join("، ")} از IP جدید خبردار می‌شود`);
         (res.peers || []).forEach((p) => toast(p.ok ? `${p.peer} به‌روز شد` : `${p.peer}: ${p.error}`, p.ok ? "ok" : "bad"));
         toast("پشتیبان بازگردانی شد؛ سرویس ری‌استارت می‌شود و پنل چند ثانیه دیگر دوباره بالا می‌آید");
         S.restore = null;
@@ -4454,6 +5273,19 @@
     if (!el || el.type === "checkbox" || el.tagName === "DETAILS") return;
     const fn = actions[el.dataset.act];
     if (fn) { if (el.tagName === "A" && el.dataset.act !== "goto-sec") e.preventDefault(); fn(el, e); }
+  });
+  // Dragging a smart tunnel's member to reorder it.
+  let dragged = null;
+  document.addEventListener("dragstart", (e) => { const li = e.target.closest && e.target.closest("[data-drag]"); if (!li) return; dragged = li.dataset.drag; e.dataTransfer.effectAllowed = "move"; li.classList.add("dragging"); });
+  document.addEventListener("dragend", () => { dragged = null; document.querySelectorAll(".sm-row.dragging").forEach((x) => x.classList.remove("dragging")); });
+  document.addEventListener("dragover", (e) => { if (dragged && e.target.closest("[data-drop]")) e.preventDefault(); });
+  document.addEventListener("drop", (e) => {
+    const li = e.target.closest("[data-drag]");
+    if (!dragged || !li || !S.modal || !S.modal.order) return;
+    e.preventDefault();
+    const o = S.modal.order, i = o.indexOf(dragged), j = o.indexOf(li.dataset.drag);
+    if (i < 0 || j < 0 || i === j) return;
+    o.splice(i, 1); o.splice(j, 0, dragged); dragged = null; drawModal();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { if (S.modal) closeModal(); else if (S.menu) closeMenu(); else if (S.drawer) { S.drawer = null; draw(); } return; }

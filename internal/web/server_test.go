@@ -24,19 +24,30 @@ import (
 // layer (paths, sessions, CSRF, lockout), not the operations.
 type stub struct{}
 
-func (stub) Overview() (web.Overview, error)                            { return web.Overview{}, nil }
-func (stub) AddPeer(string, string) (fleet.Setup, error)                { return fleet.Setup{}, nil }
-func (stub) RemovePeer(string) (manage.Change, error)                   { return manage.Change{}, nil }
-func (stub) ForgetMaster(string) (manage.Change, error)                 { return manage.Change{}, nil }
-func (stub) KeepMaster(string, bool) error                              { return nil }
-func (stub) SetForgetDays(int) error                                    { return nil }
-func (stub) DropTunnel(string) (manage.Change, error)                   { return manage.Change{}, nil }
-func (stub) RestoreTunnels(string, []string) error                      { return nil }
-func (stub) PeerSetup(string) (fleet.Setup, error)                      { return fleet.Setup{}, nil }
-func (stub) SyncPeers([]string) []manage.PeerSync                       { return nil }
-func (stub) UpgradePeer(context.Context, string) (string, error)        { return "", nil }
-func (stub) CreateTunnel(manage.TunnelRequest) (manage.Change, error)   { return manage.Change{}, nil }
-func (stub) RemoveTunnel(string) (manage.Change, error)                 { return manage.Change{}, nil }
+func (stub) Overview() (web.Overview, error)                          { return web.Overview{}, nil }
+func (stub) AddPeer(string, string) (fleet.Setup, error)              { return fleet.Setup{}, nil }
+func (stub) RemovePeer(string) (manage.Change, error)                 { return manage.Change{}, nil }
+func (stub) ForgetMaster(string) (manage.Change, error)               { return manage.Change{}, nil }
+func (stub) KeepMaster(string, bool) error                            { return nil }
+func (stub) SetForgetDays(int) error                                  { return nil }
+func (stub) DismissGone(string) error                                 { return nil }
+func (stub) DropTunnel(string) (manage.Change, error)                 { return manage.Change{}, nil }
+func (stub) RestoreTunnels(string, []string) error                    { return nil }
+func (stub) PeerSetup(string) (fleet.Setup, error)                    { return fleet.Setup{}, nil }
+func (stub) SyncPeers([]string) []manage.PeerSync                     { return nil }
+func (stub) UpgradePeer(context.Context, string) (string, error)      { return "", nil }
+func (stub) CreateTunnel(manage.TunnelRequest) (manage.Change, error) { return manage.Change{}, nil }
+func (stub) RemoveTunnel(string) (manage.Change, error)               { return manage.Change{}, nil }
+func (stub) CreateSmart(context.Context, manage.SmartRequest, func(string), func(bench.Result)) ([]bench.Result, error) {
+	return nil, nil
+}
+func (stub) RemoveSmart(string) (manage.Change, error)                  { return manage.Change{}, nil }
+func (stub) SmartOrder(string, []string, string) (manage.Change, error) { return manage.Change{}, nil }
+func (stub) SetSmart(string, manage.SmartSettings) (manage.Change, error) {
+	return manage.Change{}, nil
+}
+func (stub) SmartSuggest(string, bool) (manage.Change, error)           { return manage.Change{}, nil }
+func (stub) SmartHistory(string, string) (web.SmartHistory, error)      { return web.SmartHistory{}, nil }
 func (stub) AddForward(manage.ForwardRequest) (manage.Change, error)    { return manage.Change{}, nil }
 func (stub) UpdateForward(manage.ForwardRequest) (manage.Change, error) { return manage.Change{}, nil }
 func (stub) RandomPort(string) (uint16, error)                          { return 40000, nil }
@@ -94,7 +105,8 @@ func (stub) KeepSafe(string) (*safe.Outcome, error)     { return nil, nil }
 func (stub) UndoSafe(string) (*safe.Outcome, error)     { return nil, nil }
 
 func (stub) InspectBackup([]byte) (web.BackupPreview, error)         { return web.BackupPreview{}, nil }
-func (stub) Restore([]byte) (web.RestoreResult, error)               { return web.RestoreResult{}, nil }
+func (stub) Restore([]byte, string) (web.RestoreResult, error)       { return web.RestoreResult{}, nil }
+func (stub) SetPeerAddress(string, string) (manage.Change, error)    { return manage.Change{}, nil }
 func (stub) FetchSettings() (web.FetchView, error)                   { return web.FetchView{}, nil }
 func (stub) SetFetch(config.Fetch) (manage.Change, error)            { return manage.Change{}, nil }
 func (stub) TestFetch(context.Context, string) web.FetchTest         { return web.FetchTest{} }

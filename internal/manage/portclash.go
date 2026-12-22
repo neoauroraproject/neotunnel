@@ -20,11 +20,7 @@ func tunnelPortKey(t config.Tunnel) string {
 	if t.Port == 0 {
 		return ""
 	}
-	proto := "udp"
-	if ki, err := config.LookupKind(t.Kind); err == nil && ki.TCP {
-		proto = "tcp"
-	}
-	return config.PortKey(proto, t.Port)
+	return config.PortKey(t.PortProto(), t.Port)
 }
 
 // portMoves reports whether t has to leave its port for something in

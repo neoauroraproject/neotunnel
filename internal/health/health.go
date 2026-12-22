@@ -222,6 +222,10 @@ type Pinger func(ctx context.Context, addr string) (time.Duration, bool)
 // not be taken for a broken tunnel.
 var quietFile = filepath.Join(instance.Current().RunDir, "quiet")
 
+// SetQuietFile moves the quiet-period file, for tests: the real one is
+// shared by every process on the machine, including other packages' tests.
+func SetQuietFile(path string) { quietFile = path }
+
 // QuietFor holds automatic actions off for d from now.
 func QuietFor(d time.Duration) {
 	until := time.Now().Add(d).Unix()

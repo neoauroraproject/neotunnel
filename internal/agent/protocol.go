@@ -23,17 +23,24 @@ type RegisterRequest struct {
 	Revision  uint64 `json:"revision"` // configuration the peer already runs
 	// What the peer's version can do, as its Status says (older versions
 	// leave these out): known from pairing on, not a minute later.
-	ObfsAES        bool `json:"obfs_aes,omitempty"`
-	ObfsCarrier    bool `json:"obfs_carrier,omitempty"`
-	StreamTunnels  bool `json:"stream_tunnels,omitempty"`
-	StreamTests    bool `json:"stream_tests,omitempty"`
-	StreamFallback bool `json:"stream_fallback,omitempty"`
+	ObfsAES       bool `json:"obfs_aes,omitempty"`
+	ObfsCarrier   bool `json:"obfs_carrier,omitempty"`
+	StreamTunnels bool `json:"stream_tunnels,omitempty"`
+	// Country is where the peer's public IP is (see package geo).
+	Country        string `json:"country,omitempty"`
+	StreamTests    bool   `json:"stream_tests,omitempty"`
+	StreamFallback bool   `json:"stream_fallback,omitempty"`
+	SmartTunnels   bool   `json:"smart_tunnels,omitempty"`
+	ObfsFakeTCP    bool   `json:"obfs_faketcp,omitempty"`
 }
 
 type ApplyRequest struct {
 	Revision uint64           `json:"revision"`
 	Tunnels  []config.Tunnel  `json:"tunnels"`
 	Forwards []config.Forward `json:"forwards"`
+	// Smart are the smart tunnels the peer is in (older masters leave
+	// it out).
+	Smart []config.Smart `json:"smart,omitempty"`
 	// Hold is set while the change is a safe one waiting for confirmation:
 	// unless the master confirms it (SafeConfirm) within HoldSeconds, the
 	// peer puts back what it ran before. Older peers ignore it.
@@ -81,6 +88,8 @@ type Status struct {
 	// ObfsCarrier: this version runs NeoObfs as DNS queries and rebuilds
 	// lost packets from FEC parities.
 	ObfsCarrier bool `json:"obfs_carrier,omitempty"`
+	// Country is where this server's public IP is, as it sees it.
+	Country string `json:"country,omitempty"`
 	// StreamTunnels: this version runs connection tunnels and relay ports.
 	StreamTunnels bool `json:"stream_tunnels,omitempty"`
 	// StreamTests: this version takes speed tests over connection tunnels
@@ -89,6 +98,10 @@ type Status struct {
 	// StreamFallback: this version relays nat, transparent and proxy
 	// forwards over a connection tunnel they moved to as their backup.
 	StreamFallback bool `json:"stream_fallback,omitempty"`
+	// SmartTunnels: this version runs smart tunnels (config.Smart).
+	SmartTunnels bool `json:"smart_tunnels,omitempty"`
+	// ObfsFakeTCP: this version runs NeoObfs inside TCP segments.
+	ObfsFakeTCP bool `json:"obfs_faketcp,omitempty"`
 	// RolledBack is the last version an upgrade went back from, because
 	// it didn't answer its main server in time (see package upgrade).
 	RolledBack string `json:"rolled_back,omitempty"`
@@ -150,6 +163,11 @@ type LeaveResponse struct {
 
 // RestoreRequest names the master's tunnels removed by hand on the node
 // that may run again (none = all).
+// PeerAddressRequest is a peer telling its master its public IP changed.
+type PeerAddressRequest struct {
+	Address string `json:"address"`
+}
+
 type RestoreRequest struct {
 	Names []string `json:"names,omitempty"`
 }

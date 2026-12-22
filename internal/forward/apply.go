@@ -105,7 +105,7 @@ func Apply(rs Ruleset) error {
 	}
 	if err := nft(fetch); err != nil {
 		lastSet = ""
-		if rs.Fetch != nil && !rs.Fetch.All {
+		if rs.Fetch != nil && !rs.Fetch.All && strings.Contains(err.Error(), "cgroupv2") {
 			return fmt.Errorf("downloads through the tunnel: this server can't tell terminal commands apart (nftables or kernel too old); choose all programs instead: %w", err)
 		}
 		return fmt.Errorf("downloads through the tunnel: %w", err)

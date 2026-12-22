@@ -13,6 +13,7 @@ import (
 	"neotunnel/internal/manage"
 	"neotunnel/internal/metrics"
 	"neotunnel/internal/safe"
+	"neotunnel/internal/smart"
 	"neotunnel/internal/traffic"
 )
 
@@ -28,6 +29,8 @@ type Backend interface {
 	ForgetMaster(name string) (manage.Change, error)
 	KeepMaster(name string, keep bool) error
 	SetForgetDays(days int) error
+	// DismissGone stops waiting to clean up a removed server.
+	DismissGone(name string) error
 	// DropTunnel removes a main server's tunnel on this server only;
 	// RestoreTunnels lets those a peer removed so run there again.
 	DropTunnel(name string) (manage.Change, error)
@@ -51,6 +54,13 @@ type Backend interface {
 	// RandomPort picks a free random port for a tunnel (proto tcp or udp).
 	RandomPort(proto string) (uint16, error)
 	RemoveTunnel(name string) (manage.Change, error)
+	CreateSmart(ctx context.Context, req manage.SmartRequest, log func(string), partial func(bench.Result)) ([]bench.Result, error)
+	RemoveSmart(name string) (manage.Change, error)
+	SmartOrder(name string, members []string, pinned string) (manage.Change, error)
+	SetSmart(name string, set manage.SmartSettings) (manage.Change, error)
+	SmartSuggest(name string, accept bool) (manage.Change, error)
+	// SmartHistory is a smart tunnel's last day ("24h") or week ("7d").
+	SmartHistory(name, rng string) (SmartHistory, error)
 	AddForward(req manage.ForwardRequest) (manage.Change, error)
 	UpdateForward(req manage.ForwardRequest) (manage.Change, error)
 	RemoveForward(tunnel, ports string) (manage.Change, error)
@@ -90,7 +100,10 @@ type Backend interface {
 	// restarts afterwards).
 	Backup() ([]byte, error)
 	InspectBackup(data []byte) (BackupPreview, error)
-	Restore(data []byte) (RestoreResult, error)
+	Restore(data []byte, address string) (RestoreResult, error)
+	// SetPeerAddress changes a destination server's public IP, and its side
+	// of the tunnels (see manage.MovePeerAddress).
+	SetPeerAddress(peer, address string) (manage.Change, error)
 
 	// Downloads through a tunnel (see config.Fetch).
 	FetchSettings() (FetchView, error)
@@ -169,6 +182,7 @@ type Overview struct {
 	Gone       []GoneView      `json:"gone,omitempty"`
 	Revision   uint64          `json:"revision"`
 	Tunnels    []TunnelView    `json:"tunnels"`
+	Smart      []SmartView     `json:"smart"`
 	Peers      []PeerView      `json:"peers"`
 	Forwards   []ForwardView   `json:"forwards"`
 	Modes      []manage.Mode   `json:"modes"`
@@ -190,10 +204,14 @@ type Overview struct {
 }
 
 type NodeInfo struct {
-	Name     string `json:"name"`
-	Label    string `json:"label,omitempty"`
-	Address  string `json:"address"`
-	Address6 string `json:"address6,omitempty"`
+	Name  string `json:"name"`
+	Label string `json:"label,omitempty"`
+	// Country is this server's flag (see PeerView.Country).
+	Country     string `json:"country,omitempty"`
+	CountryAuto string `json:"country_auto,omitempty"`
+	CountrySet  bool   `json:"country_set,omitempty"`
+	Address     string `json:"address"`
+	Address6    string `json:"address6,omitempty"`
 	// Detected is the public IP the server's traffic leaves from when it
 	// isn't Address (see manage.OtherAddress); Follows: the daemon moves
 	// Address and the tunnels to a new IP by itself (it is on this
@@ -243,6 +261,67 @@ type GoneView struct {
 	Address string `json:"address"`
 	Since   int64  `json:"since"`   // unix s
 	Command string `json:"command"` // what removes them there by hand
+}
+
+// SmartView is a smart tunnel (config.Smart) with its live state.
+type SmartView struct {
+	Name       string         `json:"name"`
+	Label      string         `json:"label,omitempty"`
+	Peer       string         `json:"peer"` // the far server
+	Master     string         `json:"master,omitempty"`
+	Profile    string         `json:"profile"`
+	Members    []string       `json:"members"`
+	Active     string         `json:"active"`
+	Since      int64          `json:"since,omitempty"`
+	Pinned     string         `json:"pinned,omitempty"`
+	Manual     bool           `json:"manual,omitempty"`
+	Reserves   int            `json:"reserves"`
+	Candidates []string       `json:"candidates,omitempty"`
+	Addr       string         `json:"addr"`     // this end's fixed address
+	FarAddr    string         `json:"far_addr"` // the far end's
+	Switches   []smart.Switch `json:"switches,omitempty"`
+	// Owned: this server made the group (it changes it; the far one only
+	// follows).
+	Owned bool   `json:"owned"`
+	Home  string `json:"home,omitempty"`
+	// Suggest is a member the tests found better, for a hand-made order:
+	// "member|why".
+	Suggest string `json:"suggest,omitempty"`
+	// Down is since when no member answers (unix s, 0 = one does).
+	Down     int64                `json:"down,omitempty"`
+	Settings manage.SmartSettings `json:"settings"`
+	Stats    []SmartMember        `json:"stats"`
+	// Banned are protocols kept out for now, with until when (unix s).
+	Banned map[string]int64 `json:"banned,omitempty"`
+	// Tested is when the reserves were last tested (unix s).
+	Tested int64 `json:"tested,omitempty"`
+	// Dup: small UDP packets go over a reserve too (config.Smart.Dup).
+	Dup bool `json:"dup,omitempty"`
+}
+
+// SmartHistory is a stretch of a smart tunnel's history: its points (a
+// week's merged into half hours), the switches in it, and a summary.
+type SmartHistory struct {
+	Range    string         `json:"range"`
+	Step     int            `json:"step"` // seconds between points
+	Points   []smart.Point  `json:"points"`
+	Switches []smart.Switch `json:"switches"`
+	Summary  smart.Summary  `json:"summary"`
+}
+
+// SmartMember is a member of a smart tunnel as its probes and tests see it.
+type SmartMember struct {
+	Name    string  `json:"name"`
+	Test    string  `json:"test,omitempty"` // what it was made from
+	Role    string  `json:"role"`           // active, reserve
+	Answers bool    `json:"answers"`
+	Probed  bool    `json:"probed"`
+	PingMs  float64 `json:"ping_ms"` // average of the last minutes
+	P95Ms   float64 `json:"p95_ms"`
+	Loss    float64 `json:"loss"`
+	// The last speed test (bit/s, 0 = none).
+	Up   float64 `json:"up,omitempty"`
+	Down float64 `json:"down,omitempty"`
 }
 
 type TunnelView struct {
@@ -337,6 +416,8 @@ type PeerView struct {
 	Address6 string `json:"address6,omitempty"`
 	AESNI    *bool  `json:"aes_ni,omitempty"`
 	Paired   bool   `json:"paired"`
+	// Smart: the server's version runs smart tunnels.
+	Smart    bool   `json:"smart,omitempty"`
 	InSync   bool   `json:"in_sync"`
 	Applied  uint64 `json:"applied"`
 	Version  string `json:"version,omitempty"`
@@ -347,6 +428,11 @@ type PeerView struct {
 	Dropped []string `json:"dropped,omitempty"`
 	// NeoExit is what the peer last said about its NeoExit.
 	NeoExit *neoexit.Status `json:"neoexit,omitempty"`
+	// Country is the flag shown: the one set here (CountrySet), else the
+	// one the server reports (CountryAuto).
+	Country     string `json:"country,omitempty"`
+	CountryAuto string `json:"country_auto,omitempty"`
+	CountrySet  bool   `json:"country_set,omitempty"`
 }
 
 type ForwardView struct {

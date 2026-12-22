@@ -94,6 +94,23 @@ const (
 	FECOverhead        = 45
 )
 
+// NeoObfs' FakeTCP carrier: its value of Tunnel.Carrier, and what it adds
+// to each packet over UDP (a TCP header with timestamps and a length, 34,
+// for UDP's 8).
+const (
+	CarrierFakeTCP         = "faketcp"
+	FakeTCPCarrierOverhead = 26
+)
+
+// PortProto is the protocol of t's own port, "tcp" or "udp": what other
+// programs must not listen on.
+func (t Tunnel) PortProto() string {
+	if ki, err := LookupKind(t.Kind); (err == nil && ki.TCP) || t.Carrier == CarrierFakeTCP {
+		return "tcp"
+	}
+	return "udp"
+}
+
 // TCPOverhead is the TCP transport's cost per packet over IPv4: IP 20 +
 // TCP 32 (with timestamps) + length 2, shared by the packets of a segment;
 // TCPTagOverhead is added with a cipher.

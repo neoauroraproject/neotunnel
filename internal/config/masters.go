@@ -225,11 +225,7 @@ func claimOf(t Tunnel) claim {
 		}
 	}
 	if t.Port != 0 {
-		proto := "udp"
-		if ki, err := LookupKind(t.Kind); err == nil && ki.TCP {
-			proto = "tcp"
-		}
-		c.port = fmt.Sprintf("%s/%d", proto, t.Port)
+		c.port = fmt.Sprintf("%s/%d", t.PortProto(), t.Port)
 	}
 	if t.Kind == KindVXLAN || t.Kind == KindGENEVE {
 		port := t.Port
@@ -338,6 +334,13 @@ func (s *State) Busy(key string) (nets, ports []string) {
 				ports = append(ports, k)
 			}
 		}
+	}
+	for _, g := range s.SmartGroups() {
+		if key != "" && g.MasterKey == key || g.Net4 == "" || seenN[g.Net4] {
+			continue
+		}
+		seenN[g.Net4] = true
+		nets = append(nets, g.Net4)
 	}
 	return nets, ports
 }

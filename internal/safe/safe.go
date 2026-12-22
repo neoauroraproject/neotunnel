@@ -41,6 +41,7 @@ const (
 type Snapshot struct {
 	Tunnels  []config.Tunnel  `json:"tunnels,omitempty"`
 	Forwards []config.Forward `json:"forwards,omitempty"`
+	Smart    []config.Smart   `json:"smart,omitempty"`
 }
 
 // Pending is a change waiting for confirmation on the server that made it.
@@ -129,6 +130,7 @@ func snapshot(st *config.State) Snapshot {
 	return Snapshot{
 		Tunnels:  append([]config.Tunnel(nil), st.Tunnels...),
 		Forwards: append([]config.Forward(nil), st.Forwards...),
+		Smart:    append([]config.Smart(nil), st.Smart...),
 	}
 }
 
@@ -285,6 +287,7 @@ func finish(p *Pending, o Outcome, prev *Snapshot, h Hooks) *Outcome {
 func Restore(st *config.State, snap Snapshot) {
 	st.Tunnels = append([]config.Tunnel(nil), snap.Tunnels...)
 	st.Forwards = append([]config.Forward(nil), snap.Forwards...)
+	st.Smart = append([]config.Smart(nil), snap.Smart...)
 }
 
 // Hold is a peer's side of a pending change: what its master had it run
@@ -296,6 +299,7 @@ type Hold struct {
 	Revision uint64           `json:"revision"`
 	Tunnels  []config.Tunnel  `json:"tunnels,omitempty"`
 	Forwards []config.Forward `json:"forwards,omitempty"`
+	Smart    []config.Smart   `json:"smart,omitempty"`
 }
 
 func loadHold(path string) *Hold {
@@ -333,7 +337,8 @@ func HoldManaged(id string, seconds int, st *config.State, m *config.Managed, no
 	if h == nil || h.ID != id {
 		h = &Hold{ID: id, Master: m.Master.PublicKey, Revision: m.Revision,
 			Tunnels:  append([]config.Tunnel(nil), m.Tunnels...),
-			Forwards: append([]config.Forward(nil), m.Forwards...)}
+			Forwards: append([]config.Forward(nil), m.Forwards...),
+			Smart:    append([]config.Smart(nil), m.Smart...)}
 	}
 	h.Deadline = now.Add(time.Duration(seconds) * time.Second)
 	return writeJSON(path, h)
@@ -371,4 +376,5 @@ func RestoreManaged(m *config.Managed, h *Hold) {
 	m.Revision = h.Revision
 	m.Tunnels = append([]config.Tunnel(nil), h.Tunnels...)
 	m.Forwards = append([]config.Forward(nil), h.Forwards...)
+	m.Smart = append([]config.Smart(nil), h.Smart...)
 }

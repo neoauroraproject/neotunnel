@@ -62,7 +62,7 @@ func nodeCmd() *cobra.Command {
 
 func peerCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "peer", Short: "Manage the servers this node controls"}
-	cmd.AddCommand(peerAddCmd(), peerListCmd(), peerRenameCmd(), peerRemoveCmd(), peerConnectCmd(), peerSyncCmd(), peerUpgradeCmd())
+	cmd.AddCommand(peerAddCmd(), peerListCmd(), peerRenameCmd(), peerCountryCmd(), peerAddressCmd(), peerRemoveCmd(), peerConnectCmd(), peerSyncCmd(), peerUpgradeCmd())
 	return cmd
 }
 
@@ -141,6 +141,48 @@ func peerRenameCmd() *cobra.Command {
 				return err
 			}
 			success("%s now shows as %s", args[0], shown(strings.TrimSpace(label), args[0]))
+			return nil
+		},
+	}
+}
+
+func peerCountryCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "country <name|self> <CC|auto>",
+		Short: "Set the country (flag) shown for a server; auto goes back to the one it detects",
+		Example: `  neotunnel peer country germany DE
+  neotunnel peer country germany auto
+  neotunnel peer country self IR`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if name == "self" {
+				name = ""
+			}
+			if err := manage.SetCountry(name, args[1]); err != nil {
+				return err
+			}
+			success("country of %s set to %s", args[0], args[1])
+			return nil
+		},
+	}
+}
+
+func peerAddressCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "address <name> <ip>",
+		Short: "Set a destination server's new public IP; its tunnels move to it here and there",
+		Long: "A destination server on v1.0 or later tells this server its new IP by itself (a new IP\n" +
+			"from its provider, or a backup restored on a new server). Use this for one that can't.",
+		Example: `  neotunnel peer address germany 203.0.113.7`,
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			moved, ch, err := manage.MovePeerAddress(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			success("%s is at %s now; %d tunnel(s) moved", args[0], args[1], len(moved))
+			printChange(ch)
 			return nil
 		},
 	}

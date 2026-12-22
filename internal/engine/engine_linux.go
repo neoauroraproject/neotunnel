@@ -20,6 +20,7 @@ import (
 	"neotunnel/internal/guard"
 	"neotunnel/internal/instance"
 	"neotunnel/internal/relay"
+	smartstate "neotunnel/internal/smart"
 	"neotunnel/internal/sysctl"
 )
 
@@ -75,6 +76,10 @@ func Apply(st *config.State) Result {
 
 	want := map[string]bool{}
 	for _, s := range specs {
+		want[s.Name] = true
+	}
+	smarts := SmartLinks(st, smartstate.Load())
+	for _, s := range smarts {
 		want[s.Name] = true
 	}
 
@@ -150,6 +155,7 @@ func Apply(st *config.State) Result {
 
 	res.Errors = append(res.Errors, syncLanes(specs)...)
 	res.Errors = append(res.Errors, syncIPsec(specs)...)
+	res.Errors = append(res.Errors, syncSmart(smarts, true)...)
 
 	// A master's tunnel that clashes with another here waits for its master
 	// to pick new addresses or a new port.

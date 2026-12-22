@@ -40,6 +40,9 @@ type Server struct {
 	// Applied is called after a master pushed new state (the daemon re-runs
 	// its reconcile loop).
 	Applied func()
+	// PeerMoved is called when a peer says its public IP is now address
+	// (nil = not taken).
+	PeerMoved func(peer, address string) error
 }
 
 func (s *Server) Handler() http.Handler {
@@ -47,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	// Called by peers on their master.
 	mux.HandleFunc("POST /v1/register", s.register)
 	mux.HandleFunc("GET /dl/{token}", s.download)
+	mux.HandleFunc("POST /v1/peer/address", s.fromPeer(s.peerAddress))
 	// Called by our master.
 	mux.HandleFunc("GET /v1/status", s.fromMaster(s.status))
 	mux.HandleFunc("POST /v1/apply", s.fromMaster(s.apply))
@@ -144,6 +148,54 @@ func (s *Server) fromMaster(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type peerName struct{}
+
+// fromPeer allows a request only from a paired peer of this server, and
+// tells the handler which (r.Context().Value(peerName{})).
+func (s *Server) fromPeer(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key, err := identity.PeerKey(r.TLS.PeerCertificates)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, err)
+			return
+		}
+		st, err := config.Load()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		name := ""
+		for _, p := range st.Peers {
+			if p.Paired() && subtle.ConstantTimeCompare([]byte(p.PublicKey), []byte(key)) == 1 {
+				name = p.Name
+			}
+		}
+		if name == "" {
+			fail(w, http.StatusForbidden, errors.New("not my peer"))
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), peerName{}, name)))
+	}
+}
+
+// peerAddress: a peer's public IP changed; its tunnels move to the new one.
+func (s *Server) peerAddress(w http.ResponseWriter, r *http.Request) {
+	var req PeerAddressRequest
+	if err := readJSON(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if s.PeerMoved == nil {
+		fail(w, http.StatusNotImplemented, errors.New("this server can't take a new address now"))
+		return
+	}
+	if err := s.PeerMoved(r.Context().Value(peerName{}).(string), req.Address); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // validEnroll reports whether tok is p's current enrollment token.
 func validEnroll(p config.Peer, tok string) bool {
 	return p.EnrollToken != "" && tok != "" &&
@@ -182,7 +234,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Version, p.Arch, p.LastSeen = req.Version, req.Arch, time.Now()
 		p.ObfsAES, p.StreamTunnels, p.StreamTests, p.StreamFallback = req.ObfsAES, req.StreamTunnels, req.StreamTests, req.StreamFallback
-		p.ObfsCarrier = req.ObfsCarrier
+		p.ObfsCarrier, p.SmartTunnels, p.ObfsFakeTCP = req.ObfsCarrier, req.SmartTunnels, req.ObfsFakeTCP
+		if req.Country != "" {
+			p.Country = req.Country
+		}
 		return nil
 	})
 	if err != nil {
@@ -259,7 +314,7 @@ func agentBusy(st *config.State) []string {
 // LocalStatus reports this node's tunnels and counters.
 func LocalStatus(st *config.State, started time.Time) Status {
 	aes := sysinfo.AESNI()
-	out := Status{Name: st.Self, Version: version.Version, Arch: version.Arch(), Address6: engine.PublicIPv6(), AESNI: &aes, ObfsAES: true, ObfsCarrier: true, StreamTunnels: true, StreamTests: true, StreamFallback: true, Leave: true, AgentPort: st.ListenAgentPort(), RolledBack: upgrade.LastFailed().Version, NeoExit: neoexit.Local(), NeoExitState: neoexit.LocalState()}
+	out := Status{Name: st.Self, Version: version.Version, Arch: version.Arch(), Address6: engine.PublicIPv6(), AESNI: &aes, ObfsAES: true, ObfsCarrier: true, Country: st.Country, StreamTunnels: true, StreamTests: true, StreamFallback: true, SmartTunnels: true, ObfsFakeTCP: true, Leave: true, AgentPort: st.ListenAgentPort(), RolledBack: upgrade.LastFailed().Version, NeoExit: neoexit.Local(), NeoExitState: neoexit.LocalState()}
 	if st.Managed != nil {
 		out.Revision = st.Managed.Revision
 	}
@@ -296,7 +351,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		if err := safe.HoldManaged(req.Hold, req.HoldSeconds, st, m, time.Now()); err != nil {
 			return err
 		}
-		m.Revision, m.Tunnels, m.Forwards = req.Revision, req.Tunnels, req.Forwards
+		m.Revision, m.Tunnels, m.Forwards, m.Smart = req.Revision, req.Tunnels, req.Forwards, req.Smart
 		m.PruneDropped()
 		if ap, err := netip.ParseAddrPort(req.Master); err == nil && ap.Addr().IsValid() && ap.Port() != 0 {
 			m.Master.Address = ap.String()

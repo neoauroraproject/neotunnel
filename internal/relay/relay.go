@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"neotunnel/internal/portowner"
 	"neotunnel/internal/transport"
 )
 
@@ -132,6 +133,9 @@ func (m *Manager) Sync(specs []Spec) []error {
 			srv, err = m.serveTCP(s)
 		}
 		if err != nil {
+			if errors.Is(err, syscall.EADDRINUSE) {
+				err = portowner.Explain(err, s.Proto, s.Port)
+			}
 			errs = append(errs, fmt.Errorf("relay on %s port %d: %w", s.Proto, s.Port, err))
 			continue
 		}

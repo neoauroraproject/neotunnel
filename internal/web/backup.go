@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -74,14 +75,17 @@ func (l *Live) Backup() ([]byte, error) {
 // BackupPreview is what a backup file holds and what restoring it here
 // would do, shown before the user confirms.
 type BackupPreview struct {
-	Node     string    `json:"node"`
-	Created  time.Time `json:"created,omitempty"`
-	Version  string    `json:"version,omitempty"`
-	Address  string    `json:"address,omitempty"` // in the backup
-	Here     string    `json:"here,omitempty"`    // this server's
-	Tunnels  int       `json:"tunnels"`
-	Forwards int       `json:"forwards"`
-	Peers    []string  `json:"peers"`
+	Node    string    `json:"node"`
+	Created time.Time `json:"created,omitempty"`
+	Version string    `json:"version,omitempty"`
+	Address string    `json:"address,omitempty"` // in the backup
+	Here    string    `json:"here,omitempty"`    // this server's
+	// Candidates are this server's public IPs, best guess first: the one
+	// the tunnels should move to is asked, with these offered.
+	Candidates []string `json:"candidates,omitempty"`
+	Tunnels    int      `json:"tunnels"`
+	Forwards   int      `json:"forwards"`
+	Peers      []string `json:"peers"`
 	// Key: the backup has the server's key; SameKey: it is this server's.
 	Key     bool `json:"key"`
 	SameKey bool `json:"same_key"`
@@ -142,7 +146,7 @@ func (l *Live) InspectBackup(data []byte) (BackupPreview, error) {
 		return BackupPreview{}, err
 	}
 	p := BackupPreview{Node: st.Self, Created: b.Created, Version: b.Version, Address: st.Address, Here: cur.Address,
-		Tunnels: len(st.Tunnels), Forwards: len(st.Forwards), Peers: []string{}}
+		Tunnels: len(st.Tunnels), Forwards: len(st.Forwards), Peers: []string{}, Candidates: manage.Candidates(cur)}
 	for _, peer := range st.Peers {
 		p.Peers = append(p.Peers, peer.Name)
 	}
@@ -169,16 +173,30 @@ func (l *Live) InspectBackup(data []byte) (BackupPreview, error) {
 // RestoreResult is how a restore went: the destination servers it pushed
 // the restored settings to.
 type RestoreResult struct {
-	Moved bool              `json:"moved"` // the public IP changed
-	Peers []manage.PeerSync `json:"peers,omitempty"`
+	Moved bool `json:"moved"` // the public IP changed
+	// Address is this server's public IP after the restore, and Told the
+	// main servers that will hear of it (they move their tunnels here).
+	Address string            `json:"address,omitempty"`
+	Told    []string          `json:"told,omitempty"`
+	Peers   []manage.PeerSync `json:"peers,omitempty"`
 }
 
 // Restore replaces this server's settings and files with a backup's. The
-// daemon must restart afterwards (it holds the old key).
-func (l *Live) Restore(data []byte) (RestoreResult, error) {
+// daemon must restart afterwards (it holds the old key). address is this
+// server's public IP, which every tunnel moves to ("" = the one saved
+// here): on a new server it is asked, since the detected one may be wrong
+// (NAT, a second IP).
+func (l *Live) Restore(data []byte, address string) (RestoreResult, error) {
 	b, st, err := parseBackup(data)
 	if err != nil {
 		return RestoreResult{}, err
+	}
+	if address != "" {
+		a, err := manage.PeerAddress(address)
+		if err != nil {
+			return RestoreResult{}, err
+		}
+		address = a.String()
 	}
 	var res RestoreResult
 	err = config.WithLock(func() error {
@@ -188,10 +206,27 @@ func (l *Live) Restore(data []byte) (RestoreResult, error) {
 		}
 		_, cert := b.Files["panel-domain.crt"]
 		restorePanel(st, cur, cert)
-		if old, now := st.Address, cur.Address; old != "" && now != "" && old != now {
-			st.MoveAddress(now)
-			res.Moved = true
+		now := address
+		if now == "" {
+			now = cur.Address
 		}
+		if old := st.Address; old != "" && now != "" && old != now {
+			st.MoveAddress(now)
+			a, _ := netip.ParseAddr(now)
+			st.AddressLocal = manage.IsLocal(a)
+			// The main servers whose tunnels run here dial the old IP: the
+			// daemon tells them (manage.TellMasters).
+			st.NoteMoved(now, manage.Public(a))
+			for _, m := range st.Masters() {
+				if m.TellAddress != "" {
+					res.Told = append(res.Told, m.Master.Name)
+				}
+			}
+			res.Moved = true
+		} else if old == "" && now != "" {
+			st.Address = now
+		}
+		res.Address = st.Address
 		st.Revision++
 		for n, v := range b.Files {
 			raw, _ := base64.StdEncoding.DecodeString(v)

@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"neotunnel/internal/forward"
 	"neotunnel/internal/health"
 	"neotunnel/internal/metrics"
+	"neotunnel/internal/smart"
 	"neotunnel/internal/traffic"
 )
 
@@ -326,6 +328,12 @@ func alertKind(e events.Event) string {
 		return "guard"
 	case events.Master:
 		return "master"
+	case events.Smart:
+		// Moves because the traffic had to: not the planned ones.
+		switch kind, _, _ := strings.Cut(e.Detail, "|"); kind {
+		case "down", "rescue", "up":
+			return "smart"
+		}
 	}
 	return ""
 }
@@ -367,6 +375,11 @@ func tunnelLabel(st *config.State, name string) string {
 	if st != nil {
 		if t, ok := st.Tunnel(name); ok && t.Label != "" {
 			return t.Label
+		}
+		for _, g := range st.SmartGroups() {
+			if g.Name == name && g.Label != "" {
+				return g.Label
+			}
 		}
 	}
 	return name
@@ -446,6 +459,21 @@ func alertText(st *config.State, e events.Event) string {
 		return "⏸ پورت " + port + " متوقف شد." + where
 	case events.Master:
 		return "🧹 سرور اصلی <b>" + esc(e.From) + "</b> " + esc(e.Detail) + " روز به این سرور وصل نشد؛ فراموش شد و " + esc(e.To) + " تانلش حذف شد." + where
+	case events.Smart:
+		kind, why, _ := strings.Cut(e.Detail, "|")
+		switch {
+		case kind == "down" && e.To == "":
+			return "🔴 تانل هوشمند " + t + " قطع است: هیچ عضوی جواب نمی‌دهد. پروتکل‌های دیگر امتحان می‌شوند." + where
+		case kind == "up":
+			return "🟢 تانل هوشمند " + t + " دوباره وصل است، روی <b>" + esc(e.To) + "</b>." + where
+		case kind == "rescue":
+			return "🛟 تانل هوشمند " + t + ": هیچ عضوی جواب نمی‌داد؛ عضو تازه‌ی <b>" + esc(e.To) + "</b> ساخته شد و ترافیک روی آن است." + where
+		}
+		s := "⚡ تانل هوشمند " + t + " از " + esc(e.From) + " روی <b>" + esc(e.To) + "</b> رفت."
+		if why != "" {
+			s += "\n" + esc(why)
+		}
+		return s + where
 	case events.Guard:
 		return "🛡 فایروال خودش خاموش شد: بعد از روشن شدن، پنل تأیید نکرد که هنوز به سرور می‌رسد." + where
 	}
@@ -785,7 +813,101 @@ func (b *bot) reportText(st *config.State, rng, only string, system bool) string
 			fmt.Fprintf(&sb, "\n<code>%s</code>: %s", esc(r.ports), pairText(r.rx, r.tx))
 		}
 	}
+	sb.WriteString(smartReport(st, rng))
 	return sb.String()
+}
+
+// memberTitle names a member of a smart tunnel by its label or protocol.
+func memberTitle(st *config.State, name string) string {
+	if t, ok := st.Tunnel(name); ok {
+		if t.Label != "" {
+			return t.Label
+		}
+		if ki, err := config.LookupKind(t.Kind); err == nil {
+			return ki.Title
+		}
+	}
+	return name
+}
+
+// smartReport sums up each smart tunnel over the report's stretch: how
+// long it was up, how often and why it moved, and how the members did.
+func smartReport(st *config.State, rng string) string {
+	gs := st.SmartGroups()
+	if len(gs) == 0 {
+		return ""
+	}
+	span := map[string]time.Duration{"1h": time.Hour, "7d": 7 * 24 * time.Hour}[rng]
+	if span == 0 {
+		span = 24 * time.Hour
+	}
+	since := time.Now().Add(-span)
+	ss := smart.Load()
+	var sb strings.Builder
+	sb.WriteString("\n\n<b>تانل‌های هوشمند</b>")
+	for _, g := range gs {
+		ps := smart.ReadHistory(g.Name, since)
+		var sws []smart.Switch
+		if s := ss[g.Name]; s != nil {
+			sws = s.Switches
+		}
+		sum := smart.Summarize(ps, sws, since)
+		fmt.Fprintf(&sb, "\n⚡ <b>%s</b>: ", esc(tunnelLabel(st, g.Name)))
+		if len(ps) == 0 {
+			sb.WriteString("هنوز تاریخچه‌ای نیست")
+			continue
+		}
+		up := fmt.Sprintf("%.2f", sum.Up)
+		if sum.Up >= 99.995 {
+			up = "100"
+		}
+		fmt.Fprintf(&sb, "وصل %s٪", up)
+		if sum.DownSec > 0 {
+			fmt.Fprintf(&sb, " (%s قطع)", durText(time.Duration(sum.DownSec)*time.Second))
+		}
+		if sum.Switches == 0 {
+			sb.WriteString(" · بدون جابه‌جایی")
+		} else {
+			fmt.Fprintf(&sb, " · %d جابه‌جایی", sum.Switches)
+			var parts []string
+			for _, k := range []string{smart.KindDown, smart.KindRescue, smart.KindBetter, smart.KindBack, smart.KindHand} {
+				if n := sum.ByKind[k]; n > 0 {
+					parts = append(parts, fmt.Sprintf("%d %s", n, smartKindTitle[k]))
+				}
+			}
+			if len(parts) > 0 {
+				sb.WriteString(" (" + strings.Join(parts, "، ") + ")")
+			}
+		}
+		if sum.ActiveAvg > 0 {
+			fmt.Fprintf(&sb, "\nپینگ %.0f ms · افت %.1f٪", sum.ActiveAvg, sum.ActiveLoss)
+		}
+		var shares []string
+		for _, m := range sum.Members {
+			if m.Share >= 1 {
+				shares = append(shares, fmt.Sprintf("%s %.0f٪", esc(memberTitle(st, m.Name)), m.Share))
+			}
+		}
+		if len(shares) > 0 {
+			sb.WriteString("\nروی: " + strings.Join(shares, "، "))
+		}
+	}
+	return sb.String()
+}
+
+var smartKindTitle = map[string]string{
+	smart.KindDown: "قطعی", smart.KindRescue: "نجات", smart.KindBetter: "بهتر", smart.KindBack: "برگشت", smart.KindHand: "دستی",
+}
+
+// durText is a short stretch of time in words.
+func durText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d ثانیه", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d دقیقه", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%.1f ساعت", d.Hours())
 }
 
 // ---------- scheduled reports ----------
@@ -834,6 +956,26 @@ func Due(r config.TelegramReport, now time.Time) time.Time {
 	return d
 }
 
+// autoSmartPorts marks the weekly smart tunnel report sent without being
+// set up (no port is named this).
+const autoSmartPorts = "smart"
+
+// autoSmartReport is the weekly smart tunnel report that goes out on
+// Saturdays at 20:00 while the server is in a smart tunnel, no weekly
+// report is set up (it has the same section) and the smart tunnel alerts
+// aren't muted.
+func autoSmartReport(st *config.State, tg config.Telegram) (config.TelegramReport, bool) {
+	if len(st.SmartGroups()) == 0 || slices.Contains(tg.Mute, "smart") {
+		return config.TelegramReport{}, false
+	}
+	for _, r := range tg.Reports {
+		if r.Every == "weekly" {
+			return config.TelegramReport{}, false
+		}
+	}
+	return config.TelegramReport{Every: "weekly", At: "20:00", Ports: autoSmartPorts}, true
+}
+
 func (b *bot) schedule(ctx context.Context) {
 	last := map[string]int64{}
 	if raw, err := os.ReadFile(reportsPath()); err == nil {
@@ -845,7 +987,11 @@ func (b *bot) schedule(ctx context.Context) {
 		st, tg := settings()
 		changed := false
 		now := time.Now()
-		for _, r := range tg.Reports {
+		reports := tg.Reports
+		if r, ok := autoSmartReport(st, tg); ok {
+			reports = append(slices.Clone(reports), r)
+		}
+		for _, r := range reports {
 			k := reportKey(r)
 			due := Due(r, now).Unix()
 			if _, seen := last[k]; !seen {
@@ -861,6 +1007,9 @@ func (b *bot) schedule(ctx context.Context) {
 				rng = "24h"
 			}
 			text := b.reportText(st, rng, r.Ports, r.System)
+			if r.Ports == autoSmartPorts {
+				text = "📈 <b>گزارش هفتگی تانل‌های هوشمند</b>\n<i>" + esc(nodeName(st)) + "</i>" + smartReport(st, rng)
+			}
 			for _, a := range tg.Admins {
 				if err := b.c.send(ctx, a, text, nil); err != nil {
 					log.Printf("telegram report: %v", err)

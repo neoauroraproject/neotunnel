@@ -44,7 +44,7 @@ func cobraRoot() *cobra.Command {
 	root.AddCommand(instanceCmd())
 	root.AddCommand(
 		versionCmd(), daemonCmd(), setupCmd(), installCmd(), updateCmd(), uninstallCmd(), nodeCmd(), panelCmd(),
-		peerCmd(), masterCmd(), exitCmd(), tunnelCmd(), forwardCmd(), poolCmd(), quickCmd(),
+		peerCmd(), masterCmd(), exitCmd(), tunnelCmd(), smartCmd(), forwardCmd(), poolCmd(), quickCmd(),
 		applyCmd(), downCmd(), statusCmd(), trafficCmd(), testCmd(), benchCmd(), boostCmd(), mtuCmd(), doctorCmd(), guardCmd(),
 		historyCmd(), rollbackCmd(), mtrCmd(), upgradeWatchCmd(),
 	)

@@ -14,6 +14,10 @@ func flowTargets(rs Ruleset) map[string]string {
 	out := map[string]string{}
 	for _, r := range rs.Rules {
 		where := fmt.Sprintf("%s>%s:%d", r.Iface, r.Target, r.To)
+		if r.SNAT.IsValid() {
+			// A smart tunnel's forward stays put whichever member carries it.
+			where = fmt.Sprintf("%s>%s:%d", r.SNAT, r.Target, r.To)
+		}
 		for _, p := range r.Proto {
 			for _, port := range Expand(r.Ports) {
 				out[fmt.Sprintf("%s/%d", p, port)] = where

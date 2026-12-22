@@ -32,7 +32,7 @@ func TestRestoreOnNewServer(t *testing.T) {
 	if err != nil || p.Node != "ir" || p.Here != "203.0.113.9" || !p.Key || p.SameKey || p.Tunnels != 1 {
 		t.Fatalf("preview %+v %v", p, err)
 	}
-	if _, err := l.Restore(b); err != nil {
+	if _, err := l.Restore(b, ""); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := config.Load()
@@ -49,5 +49,32 @@ func TestRestoreOnNewServer(t *testing.T) {
 		if _, err := l.InspectBackup([]byte(bad)); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
+	}
+}
+
+// The IP the tunnels move to can be chosen, and the main servers of a
+// destination server are to be told it.
+func TestRestoreChosenAddress(t *testing.T) {
+	old := config.Dir
+	config.Dir = t.TempDir()
+	defer func() { config.Dir = old }()
+	backup := config.State{Self: "de", Address: "192.0.2.1",
+		Managed: &config.Managed{Master: config.MasterRef{Name: "ir", PublicKey: "K", Address: "198.51.100.2:7710"}, Self: "de"}}
+	raw, _ := json.Marshal(backup)
+	b, _ := json.Marshal(Bundle{Format: backupFormat, Version: "v1.0.0", State: raw, Files: map[string]string{}})
+	if err := config.Save(&config.State{Self: "fresh", Address: "10.0.0.5"}); err != nil {
+		t.Fatal(err)
+	}
+	l := &Live{}
+	if _, err := l.Restore(b, "10.0.0.9"); err == nil {
+		t.Fatal("a private IP was taken")
+	}
+	res, err := l.Restore(b, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := config.Load()
+	if st.Address != "203.0.113.7" || !res.Moved || len(res.Told) != 1 || st.Managed.TellAddress != "203.0.113.7" {
+		t.Errorf("address %s, result %+v, tell %q", st.Address, res, st.Managed.TellAddress)
 	}
 }

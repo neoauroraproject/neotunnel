@@ -139,6 +139,7 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 			// Forwards first: with a backup that works, not being cut off
 			// comes before fixing the tunnel. They move as soon as the tunnel
 			// fails; its restart and encryption steps follow behind.
+			// Smart tunnels move on their own, faster probes (smart.go).
 			if failoverStep(st, tr.Snapshot()) {
 				reconcile()
 			}

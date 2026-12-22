@@ -22,10 +22,15 @@ type State struct {
 	Self   string `json:"self"` // this node's name
 	// Label is this node's display name in the panel and menus (empty =
 	// Self). Self stays its ID: tunnels, keys and peers know it by that.
-	Label    string `json:"label,omitempty"`
-	Revision uint64 `json:"revision"` // bumped on every local change
-	ULA48    string `json:"ula48,omitempty"`
-	Address  string `json:"address,omitempty"` // this node's public IP, used in setup links
+	Label string `json:"label,omitempty"`
+	// Country is where this server's public IP is, as Cloudflare sees it
+	// (two letters, see package geo), for its flag; CountrySet is one the
+	// user gave instead, which wins.
+	Country    string `json:"country,omitempty"`
+	CountrySet string `json:"country_set,omitempty"`
+	Revision   uint64 `json:"revision"` // bumped on every local change
+	ULA48      string `json:"ula48,omitempty"`
+	Address    string `json:"address,omitempty"` // this node's public IP, used in setup links
 	// AddressLocal: Address was on one of this server's own interfaces when
 	// last checked. Only then does the daemon move to a new public IP by
 	// itself once Address is gone from them (see manage.FollowAddress); an
@@ -40,6 +45,8 @@ type State struct {
 	Tunnels  []Tunnel  `json:"tunnels,omitempty"`
 	Forwards []Forward `json:"forwards,omitempty"`
 	Peers    []Peer    `json:"peers,omitempty"`
+	// Smart are the smart tunnels made here (see Smart).
+	Smart []Smart `json:"smart,omitempty"`
 
 	// Pools are the address pools the user defined, next to the ready-made
 	// ones (see AllPools).
@@ -85,7 +92,7 @@ type Telegram struct {
 	// tunnel and leaves from the far server).
 	Proxy string `json:"proxy,omitempty"`
 	// Mute lists alerts that are not sent: down, recover, restart,
-	// failover, cipher, quota, port, upgrade, guard, master.
+	// failover, cipher, quota, port, upgrade, guard, master, smart.
 	Mute []string `json:"mute,omitempty"`
 	// Users lets anyone who starts the bot look up a port's traffic, of
 	// UserPorts ("" = every forward).
@@ -227,6 +234,7 @@ type Managed struct {
 	Revision uint64    `json:"revision"`
 	Tunnels  []Tunnel  `json:"tunnels,omitempty"`
 	Forwards []Forward `json:"forwards,omitempty"`
+	Smart    []Smart   `json:"smart,omitempty"`
 
 	// EnrollToken lets the daemon register with the master once it becomes
 	// reachable. Cleared after a successful registration.
@@ -241,6 +249,10 @@ type Managed struct {
 	// this node by hand while it couldn't be reached: they stay out of
 	// whatever it sends until it restores them or deletes them itself.
 	Dropped []string `json:"dropped,omitempty"`
+	// TellAddress is this server's new public IP, still to be told to the
+	// master ("" = nothing to tell): the master's tunnels here dial the old
+	// one until it moves them.
+	TellAddress string `json:"tell_address,omitempty"`
 	// Tagged: its tunnels keep local names (LocalName) although it is the
 	// first master now. It was a later one, and kept its names when the
 	// first was forgotten, so its interfaces didn't have to be rebuilt.
@@ -285,6 +297,10 @@ type Peer struct {
 	// ObfsCarrier: the peer's version runs NeoObfs as DNS queries and
 	// rebuilds lost packets from FEC parities.
 	ObfsCarrier bool `json:"obfs_carrier,omitempty"`
+	// Country is the country the peer reports for its public IP; CountrySet
+	// one the user gave here instead, which wins (see Flag).
+	Country    string `json:"country,omitempty"`
+	CountrySet string `json:"country_set,omitempty"`
 	// StreamTunnels: the peer's version runs connection tunnels and takes
 	// relay connections on each tunnel's own ports (RelayPorts).
 	StreamTunnels bool `json:"stream_tunnels,omitempty"`
@@ -295,6 +311,10 @@ type Peer struct {
 	// nat, transparent and proxy forwards that moved to a connection
 	// tunnel as their backup (see Forward.RelaysOn).
 	StreamFallback bool `json:"stream_fallback,omitempty"`
+	// SmartTunnels: the peer's version runs smart tunnels (see Smart).
+	SmartTunnels bool `json:"smart_tunnels,omitempty"`
+	// ObfsFakeTCP: the peer's version runs NeoObfs inside TCP segments.
+	ObfsFakeTCP bool `json:"obfs_faketcp,omitempty"`
 	// RolledBack is the last version an upgrade of the peer went back from
 	// (it didn't answer in time); automatic upgrades skip it.
 	RolledBack      string    `json:"rolled_back,omitempty"`
@@ -901,4 +921,21 @@ const (
 // ValidProfile reports whether p names a profile ("" is balanced).
 func ValidProfile(p string) bool {
 	return p == "" || p == "balanced" || p == ProfileLean || p == ProfileMax
+}
+
+// Flag is the peer's country for its flag: the one set here, else the one
+// it reports ("" = unknown).
+func (p Peer) Flag() string {
+	if p.CountrySet != "" {
+		return p.CountrySet
+	}
+	return p.Country
+}
+
+// Flag is this server's country for its flag.
+func (s *State) Flag() string {
+	if s.CountrySet != "" {
+		return s.CountrySet
+	}
+	return s.Country
 }

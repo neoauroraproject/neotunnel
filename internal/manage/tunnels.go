@@ -116,6 +116,9 @@ func obfsExtras(st *config.State, kind config.Kind, peer string, s Settings) err
 	if p, ok := st.Peer(peer); ok && p.Paired() && !p.ObfsCarrier {
 		return fmt.Errorf("%s runs an older NeoTunnel without the DNS carrier and FEC; update it first", peer)
 	}
+	if p, ok := st.Peer(peer); ok && p.Paired() && s.Carrier == config.CarrierFakeTCP && !p.ObfsFakeTCP {
+		return fmt.Errorf("%s runs an older NeoTunnel without the FakeTCP carrier; update it first", peer)
+	}
 	return nil
 }
 
@@ -181,8 +184,8 @@ func (s Settings) validate() error {
 			return fmt.Errorf("peer key must be a WireGuard public key (base64, 32 bytes)")
 		}
 	}
-	if s.Carrier != "" && s.Carrier != config.CarrierDNS {
-		return fmt.Errorf("carrier must be udp (empty) or dns")
+	if s.Carrier != "" && s.Carrier != config.CarrierDNS && s.Carrier != config.CarrierFakeTCP {
+		return fmt.Errorf("carrier must be udp (empty), dns or faketcp")
 	}
 	if _, _, err := obfs.ParseFEC(s.FEC); err != nil {
 		return err
@@ -576,7 +579,7 @@ func UpdateTunnel(name string, set Settings, port uint16) (Change, error) {
 			return Change{}, err
 		}
 		me, _ := bottom.SideOf(st.Self)
-		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[bk.TCP], port, bottom.Sides[1-me].Node, set.Carrier == config.CarrierDNS); err != nil {
+		if err := portTaken(st, config.Tunnel{Kind: bottom.Kind, Carrier: set.Carrier}.PortProto(), port, bottom.Sides[1-me].Node, set.Carrier == config.CarrierDNS); err != nil {
 			return Change{}, err
 		}
 	}
@@ -753,7 +756,7 @@ func NewTunnel(st *config.State, name string, o TunnelOpts) (config.Tunnel, erro
 		if err := portAvailable(st, o.Port, ""); err != nil {
 			return t, err
 		}
-		if err := portTaken(st, map[bool]string{true: "tcp", false: "udp"}[ki.TCP], o.Port, o.Peer, t.Carrier == config.CarrierDNS); err != nil {
+		if err := portTaken(st, t.PortProto(), o.Port, o.Peer, t.Carrier == config.CarrierDNS); err != nil {
 			return t, err
 		}
 	} else if (ki.UDP || ki.TCP) && kind != config.KindVXLAN && kind != config.KindGENEVE && o.Over == "" {
@@ -916,7 +919,13 @@ func FreePort(st *config.State, kind config.Kind, peer string) uint16 {
 	// either end (see takenPorts).
 	taken := takenPorts(st, peer)
 	for p := start; p < 65000; p++ {
-		if portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) && !config.Taken(taken, to, config.PortKey(proto, p)) {
+		free := portAvailable(st, p, "") == nil && !st.PeerTakes(to, p, ki.TCP) && !config.Taken(taken, to, config.PortKey(proto, p))
+		if free && kind == config.KindObfs {
+			// NeoObfs' FakeTCP carrier runs on the TCP port of that number: a
+			// port free for both lets the carrier change in place.
+			free = !st.PeerTakes(to, p, true) && !config.Taken(taken, to, config.PortKey("tcp", p))
+		}
+		if free {
 			return p
 		}
 	}
@@ -946,6 +955,10 @@ func usedNames(st *config.State) map[string]bool {
 	ts, _ := st.Effective()
 	for _, t := range ts {
 		out[t.Name] = true
+	}
+	// A smart tunnel's dummy interface is named like a tunnel's.
+	for _, g := range append(st.SmartGroups(), st.Smart...) {
+		out[g.Name] = true
 	}
 	return out
 }
@@ -1075,6 +1088,14 @@ func removeTunnels(s *config.State, names []string) {
 		fs = append(fs, f)
 	}
 	s.Forwards = fs
+	// A smart tunnel just loses the member.
+	for i := range s.Smart {
+		g := &s.Smart[i]
+		g.Members = slices.DeleteFunc(g.Members, func(n string) bool { return drop[n] })
+		if drop[g.Pinned] {
+			g.Pinned = ""
+		}
+	}
 }
 
 // Limits are a tunnel's switch and caps, set on the user-facing tunnel.

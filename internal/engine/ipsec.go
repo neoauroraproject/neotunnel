@@ -45,6 +45,9 @@ func espFor(s LinkSpec, from int) (espSA, error) {
 // tunnel's packets leave this node with.
 func outerProto(s LinkSpec) (proto int, port uint16) {
 	ki, _ := config.LookupKind(s.Kind)
+	if s.Kind == config.KindObfs && s.Carrier == config.CarrierFakeTCP {
+		return 6, s.Port
+	}
 	if s.FOU || ki.UDP || (ki.PortEncap && s.Port != 0) {
 		return 17, s.Port
 	}
@@ -70,7 +73,7 @@ func carriers(specs []LinkSpec) []forward.Protect {
 		if p == 0 || p == 17 && port == 0 {
 			continue // all of the far end's UDP is not ours to skip
 		}
-		add(forward.Protect{Remote: s.Remote, Proto: p, Port: port})
+		add(forward.Protect{Remote: s.Remote, Proto: p, Port: port, FakeTCP: p == 6 && port != 0})
 		if s.Encrypt != "" {
 			add(forward.Protect{Remote: s.Remote, Proto: 50})
 		}

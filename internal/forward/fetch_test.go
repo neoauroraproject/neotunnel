@@ -26,7 +26,7 @@ func TestFetchBuild(t *testing.T) {
 	}
 	s := FetchScript(rs.Fetch)
 	for _, want := range []string{"meta mark 0x4e54f001 return", `socket cgroupv2 level 1 "user.slice" tcp dport { 80, 443 } redirect to :7713`,
-		"fib daddr type local return", `oifname { "lo", "nt-*" } return`} {
+		"fib daddr type local return", `oifname "lo" return`, `oifname "nt-*" return`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q:\n%s", want, s)
 		}

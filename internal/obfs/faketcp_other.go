@@ -1,0 +1,25 @@
+//go:build !linux
+
+package obfs
+
+import (
+	"errors"
+	"net/netip"
+	"sync/atomic"
+)
+
+const fakeHdr = 32
+
+type fakeTCP struct{}
+
+func newFakeTCP(uint16, bool, *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
+	return nil, errors.New("the FakeTCP carrier runs on Linux only")
+}
+
+func (*fakeTCP) frame(b []byte, n int, to netip.AddrPort) []byte     { return b[:fakeHdr+2+n] }
+func (*fakeTCP) write([][]byte, netip.AddrPort) error                { return nil }
+func (*fakeTCP) writeOne([]byte, netip.AddrPort) error               { return nil }
+func (*fakeTCP) read([][]byte, []int) (int, error)                   { return 0, errors.New("closed") }
+func (*fakeTCP) datagrams([]byte, func([]byte, netip.AddrPort)) bool { return false }
+func (*fakeTCP) ready() bool                                         { return false }
+func (*fakeTCP) Close()                                              {}

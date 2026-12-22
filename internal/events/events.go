@@ -46,6 +46,10 @@ const (
 	// Master: this server forgot the main server From, silent for Detail
 	// days, and removed its To tunnels. Tunnel is empty.
 	Master = "master"
+	// Smart: the smart tunnel Tunnel moved From → To; Detail: kind|why
+	// (see smart.Kind*). To empty: no member answers ("down"), or one does
+	// again ("up" in From).
+	Smart = "smart"
 )
 
 // Event is one thing that happened to a tunnel.

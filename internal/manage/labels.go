@@ -8,6 +8,7 @@ import (
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/events"
+	"neotunnel/internal/geo"
 )
 
 // MaxLabel is the longest display name, in characters.
@@ -90,6 +91,30 @@ func SetSelfLabel(label string) error {
 			return err
 		}
 		s.Label = l
+		return nil
+	})
+	return err
+}
+
+// SetCountry sets the country shown for a peer, or for this server when
+// name is "" (two letters; "" or "auto" goes back to the detected one).
+func SetCountry(name, cc string) error {
+	set := ""
+	if v := strings.TrimSpace(cc); v != "" && !strings.EqualFold(v, "auto") {
+		if set = geo.Normalize(v); set == "" {
+			return fmt.Errorf("country must be a two-letter code such as DE, or auto")
+		}
+	}
+	_, err := config.Update(func(s *config.State) error {
+		if name == "" || name == s.Self {
+			s.CountrySet = set
+			return nil
+		}
+		p, ok := s.Peer(name)
+		if !ok {
+			return fmt.Errorf("unknown server %q", name)
+		}
+		p.CountrySet = set
 		return nil
 	})
 	return err

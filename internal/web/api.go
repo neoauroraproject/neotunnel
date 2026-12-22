@@ -96,6 +96,9 @@ func (s *Server) routes(m *http.ServeMux) {
 		}
 		reply(w, map[string]bool{"ok": true}, b.KeepMaster(r.PathValue("name"), req.Keep))
 	}))
+	m.HandleFunc("DELETE /api/gone/{name}", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]bool{"ok": true}, b.DismissGone(r.PathValue("name")))
+	}))
 	m.HandleFunc("POST /api/settings/forget-masters", s.changing(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Days int }
 		if readJSON(r, &req) != nil {
@@ -145,6 +148,46 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/tunnels/{name}", s.changing(func(w http.ResponseWriter, r *http.Request) {
 		ch, err := b.RemoveTunnel(r.PathValue("name"))
 		reply(w, ch, err)
+	}))
+	m.HandleFunc("DELETE /api/smart/{name}", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		ch, err := b.RemoveSmart(r.PathValue("name"))
+		reply(w, ch, err)
+	}))
+	m.HandleFunc("POST /api/smart/{name}/order", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Members []string `json:"members"`
+			Pinned  string   `json:"pinned"`
+		}
+		if readJSON(r, &req) != nil {
+			fail(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		ch, err := b.SmartOrder(r.PathValue("name"), req.Members, req.Pinned)
+		reply(w, ch, err)
+	}))
+	m.HandleFunc("POST /api/smart/{name}/settings", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		var req manage.SmartSettings
+		if readJSON(r, &req) != nil {
+			fail(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		ch, err := b.SetSmart(r.PathValue("name"), req)
+		reply(w, ch, err)
+	}))
+	m.HandleFunc("POST /api/smart/{name}/suggest", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Accept bool `json:"accept"`
+		}
+		if readJSON(r, &req) != nil {
+			fail(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		ch, err := b.SmartSuggest(r.PathValue("name"), req.Accept)
+		reply(w, ch, err)
+	}))
+	m.HandleFunc("GET /api/smart/{name}/history", s.authed(func(w http.ResponseWriter, r *http.Request) {
+		v, err := b.SmartHistory(r.PathValue("name"), r.URL.Query().Get("range"))
+		reply(w, v, err)
 	}))
 	m.HandleFunc("PATCH /api/tunnels/{name}", s.changing(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -264,7 +307,7 @@ func (s *Server) routes(m *http.ServeMux) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		res, err := b.Restore(data)
+		res, err := b.Restore(data, r.URL.Query().Get("address"))
 		reply(w, res, err)
 		if err == nil && s.Restart != nil {
 			// The daemon holds the old key: start again with the restored one.
@@ -555,12 +598,18 @@ func (s *Server) routes(m *http.ServeMux) {
 			Kind, Target string
 			Only         []string
 			SpeedOptions
+			// Smart makes a smart tunnel to Target (Kind "smart").
+			Smart *manage.SmartRequest
 		}
 		if readJSON(r, &req) != nil {
 			fail(w, http.StatusBadRequest, "bad request")
 			return
 		}
 		j, err := s.jobs.start(req.Kind, req.Target, func(ctx context.Context, log func(string), live func(string, float64), partial func(bench.Result)) ([]bench.Result, error) {
+			if req.Kind == "smart" && req.Smart != nil {
+				req.Smart.Peer = req.Target
+				return b.CreateSmart(ctx, *req.Smart, log, partial)
+			}
 			if req.Kind == "test" {
 				return b.TestTunnel(ctx, req.Target, req.SpeedOptions, log, live)
 			}
@@ -595,6 +644,15 @@ func (s *Server) routes(m *http.ServeMux) {
 			return
 		}
 		ch, err := b.SetLabel(req.Kind, req.Name, req.Label)
+		reply(w, ch, err)
+	}))
+	m.HandleFunc("POST /api/peers/{name}/address", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Address string }
+		if readJSON(r, &req) != nil {
+			fail(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		ch, err := b.SetPeerAddress(r.PathValue("name"), req.Address)
 		reply(w, ch, err)
 	}))
 	m.HandleFunc("POST /api/settings/node", s.authed(func(w http.ResponseWriter, r *http.Request) {

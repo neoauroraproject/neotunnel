@@ -28,16 +28,18 @@ type Network struct {
 	PortOrder []string      `json:"port_order,omitempty"`
 	Defaults  *Defaults     `json:"defaults,omitempty"`
 	Fetch     *Fetch        `json:"fetch,omitempty"`
+	Smart     []Smart       `json:"smart,omitempty"`
 }
 
 // NetworkOf is the network part of a state.
 func NetworkOf(s *State) Network {
-	return Network{Tunnels: s.Tunnels, Forwards: s.Forwards, Pools: s.Pools, PortOrder: s.PortOrder, Defaults: s.Defaults, Fetch: s.Fetch}
+	return Network{Tunnels: s.Tunnels, Forwards: s.Forwards, Pools: s.Pools, PortOrder: s.PortOrder, Defaults: s.Defaults, Fetch: s.Fetch, Smart: s.Smart}
 }
 
 // Put sets the network part of a state.
 func (n Network) Put(s *State) {
 	s.Tunnels, s.Forwards, s.Pools, s.PortOrder, s.Defaults, s.Fetch = n.Tunnels, n.Forwards, n.Pools, n.PortOrder, n.Defaults, n.Fetch
+	s.Smart = n.Smart
 }
 
 // Diff is one thing a change did: Kind is tunnel, port, pool, defaults or

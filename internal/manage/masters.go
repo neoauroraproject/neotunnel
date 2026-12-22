@@ -112,6 +112,26 @@ func KeepMaster(which string, keep bool) error {
 	return err
 }
 
+// DismissGone stops waiting to clean up a removed server (by name): its
+// tunnels stay on it until "master forget" runs there.
+func DismissGone(name string) error {
+	found := false
+	_, err := config.Update(func(s *config.State) error {
+		for _, g := range s.Gone {
+			if g.Peer.Name == name {
+				s.DropGone(g.Peer.PublicKey)
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("no removed server %q waits for cleanup", name)
+	}
+	return err
+}
+
 // SetForgetDays sets after how many silent days a main server is forgotten
 // (0 = never).
 func SetForgetDays(days int) error {

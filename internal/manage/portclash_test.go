@@ -91,3 +91,29 @@ func TestForwardOverTunnelPort(t *testing.T) {
 		t.Errorf("TCP on a WireGuard port: %v", err)
 	}
 }
+
+// A relay forward listens on this server itself: a program already on the
+// port here is named, whatever the far server runs there. A nat forward
+// has no listener and goes on; the forward's own port (an edit) is
+// NeoTunnel's listener, not another program's.
+func TestRelayForwardOnProgramPort(t *testing.T) {
+	listen(t, "tcp/7070")
+	st := testState()
+	tun := config.Tunnel{Name: "t1", Kind: config.KindGRE, Sides: [2]config.Side{{Node: "hub"}, {Node: "edge"}}}
+	st.Tunnels = []config.Tunnel{tun}
+	relay := ForwardRequest{Tunnel: "t1", Ports: "7070", Proto: "tcp", Mode: config.ForwardRelay}
+	err := checkListeners(st, relay, tun)
+	if err == nil || !strings.Contains(err.Error(), "port 7070 on this server is already used") {
+		t.Errorf("relay on a busy port: %v", err)
+	}
+	if err := checkListeners(st, ForwardRequest{Tunnel: "t1", Ports: "7070", Proto: "tcp", Mode: config.ForwardNAT}, tun); err != nil {
+		t.Errorf("nat needs no listener: %v", err)
+	}
+	if err := checkListeners(st, ForwardRequest{Tunnel: "t1", Ports: "7071", Proto: "tcp", Mode: config.ForwardRelay}, tun); err != nil {
+		t.Errorf("free port: %v", err)
+	}
+	st.Forwards = []config.Forward{{Node: "hub", Tunnel: "t1", Proto: "tcp", Ports: "7070", Mode: config.ForwardRelay}}
+	if err := checkListeners(st, relay, tun); err != nil {
+		t.Errorf("the forward's own listener: %v", err)
+	}
+}

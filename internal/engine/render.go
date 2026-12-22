@@ -435,8 +435,11 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 	s.Router = parent == nil && t.Sides[other].Node == ""
 	if t.Kind == config.KindObfs {
 		overhead += t.Padding
-		if t.Carrier == config.CarrierDNS {
+		switch t.Carrier {
+		case config.CarrierDNS:
 			overhead += config.DNSCarrierOverhead
+		case config.CarrierFakeTCP:
+			overhead += config.FakeTCPCarrierOverhead
 		}
 		if t.FEC != "" {
 			overhead += config.FECOverhead

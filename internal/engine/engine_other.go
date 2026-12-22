@@ -17,6 +17,8 @@ var errLinux = errors.New("tunnels require Linux")
 func Apply(*config.State) Result                 { return Result{Errors: []error{errLinux}} }
 func ApplyBench([]LinkSpec, time.Duration) error { return errLinux }
 func RemoveBench([]string)                       {}
+func syncSmart([]SmartLink, bool) []error        { return nil }
+func syncDup([]SmartLink, bool) error            { return nil }
 func Down() error                                { return errLinux }
 func ApplyGuard(*config.State) error             { return nil }
 func Doctor(*config.State, bool) []Finding       { return nil }

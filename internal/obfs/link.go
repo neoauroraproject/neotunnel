@@ -31,7 +31,8 @@ type Config struct {
 	// instructions, and both must say the same (see package doc).
 	AES bool
 	// Carrier is how datagrams travel: "" plain UDP, CarrierDNS as DNS
-	// queries (see dns.go). Both ends must say the same.
+	// queries (see dns.go), CarrierFakeTCP inside TCP segments (see
+	// faketcp_linux.go). Both ends must say the same.
 	Carrier string
 	// Local is this server's address, which the DNS carrier listens on (its
 	// port 53 is often taken on other addresses by a local resolver).
@@ -80,6 +81,7 @@ type Link struct {
 	out   *net.UDPConn // where datagrams leave from: conn, or the DNS carrier's own socket
 	r, w  *mmsg.Conn   // batched receives on conn and sends on out
 	pre   int          // room in front of each datagram for the carrier (DNSOverhead)
+	fake  *fakeTCP     // the FakeTCP carrier, which replaces conn, out, r and w
 	noGSO bool         // UDP GSO failed once (outbound only)
 	codec *codec
 	peer  atomic.Pointer[netip.AddrPort]
@@ -124,8 +126,11 @@ func Start(c Config) (*Link, error) {
 			return nil, err
 		}
 	}
-	if c.Carrier != "" && c.Carrier != CarrierDNS {
+	if c.Carrier != "" && c.Carrier != CarrierDNS && c.Carrier != CarrierFakeTCP {
 		return nil, fmt.Errorf("unknown carrier %q", c.Carrier)
+	}
+	if c.Carrier == CarrierFakeTCP {
+		return startFake(c, cd)
 	}
 	network := "udp4"
 	if c.Remote.Addr().Is6() {
@@ -160,13 +165,37 @@ func Start(c Config) (*Link, error) {
 	if c.Carrier == CarrierDNS {
 		l.pre = DNSOverhead
 	}
+	remote := c.Remote
+	l.peer.Store(&remote)
+	l.run()
+	return l, nil
+}
+
+// startFake starts a link on the FakeTCP carrier.
+func startFake(c Config, cd *codec) (*Link, error) {
+	tf, vnet, err := openTUN(c.Name)
+	if err != nil {
+		return nil, err
+	}
+	l := &Link{cfg: c, tun: tf, vnet: vnet, codec: cd, fecr: newFECReceiver(), done: make(chan struct{}), pre: FakeTCPOverhead}
+	remote := c.Remote
+	l.peer.Store(&remote)
+	if l.fake, err = newFakeTCP(c.Port, c.Side == 0, &l.peer); err != nil {
+		tf.Close()
+		return nil, fmt.Errorf("FakeTCP carrier: %w", err)
+	}
+	l.run()
+	return l, nil
+}
+
+// run starts the goroutines that move packets.
+func (l *Link) run() {
+	c := l.cfg
 	if c.FECK > 0 && c.FECM > 0 {
 		l.fec = newFECSender(c.FECK, c.FECM)
 		l.wg.Add(1)
 		go l.fecTicker()
 	}
-	remote := c.Remote
-	l.peer.Store(&remote)
 	l.wg.Add(2)
 	go l.outbound()
 	go l.inbound()
@@ -174,7 +203,6 @@ func Start(c Config) (*Link, error) {
 		l.wg.Add(1)
 		go l.keepalive()
 	}
-	return l, nil
 }
 
 // Close stops the link; its interface disappears.
@@ -186,9 +214,13 @@ func (l *Link) Close() {
 	}
 	close(l.done)
 	l.tun.Close()
-	l.conn.Close()
-	if l.out != l.conn {
-		l.out.Close()
+	if l.fake != nil {
+		l.fake.Close()
+	} else {
+		l.conn.Close()
+		if l.out != l.conn {
+			l.out.Close()
+		}
 	}
 	l.wg.Wait()
 }
@@ -229,8 +261,11 @@ func listen(network string, c Config) (in, out *net.UDPConn, err error) {
 
 // frame wraps a sealed datagram that starts at b[l.pre:] in the carrier.
 func (l *Link) frame(b []byte, d []byte) []byte {
-	if l.pre == 0 {
+	switch {
+	case l.pre == 0:
 		return d
+	case l.fake != nil:
+		return l.fake.frame(b, len(d), *l.peer.Load())
 	}
 	return l.codec.dnsFrame(b, len(d))
 }
@@ -247,7 +282,16 @@ func (l *Link) closed() bool {
 // send seals pkt into buf (room(len(pkt)) + l.pre bytes) and sends it.
 func (l *Link) send(typ byte, pkt []byte, buf []byte) {
 	d := l.frame(buf, l.codec.seal(buf[l.pre:], typ, pkt, uint32(time.Now().Unix())))
-	if _, err := l.out.WriteToUDPAddrPort(d, *l.peer.Load()); err == nil {
+	var err error
+	if l.fake != nil {
+		if !l.fake.ready() {
+			return
+		}
+		err = l.fake.writeOne(d, *l.peer.Load())
+	} else {
+		_, err = l.out.WriteToUDPAddrPort(d, *l.peer.Load())
+	}
+	if err == nil {
 		l.sent.Store(time.Now().UnixNano())
 	}
 }
@@ -360,6 +404,12 @@ func (l *Link) seal(b, pkt []byte, ts uint32) []byte { return l.sealFn(b, pkt, t
 // the same size (no padding), else in one sendmmsg.
 func (l *Link) write(out [][]byte, v6 bool) error {
 	to := *l.peer.Load()
+	if l.fake != nil {
+		if !l.fake.ready() {
+			return errors.New("FakeTCP: not connected yet")
+		}
+		return l.fake.write(out, to)
+	}
 	if len(out) > 1 && !l.noGSO && sameSize(out) {
 		if err := l.w.WriteGSO(out, to, v6); err == nil {
 			return nil
@@ -390,7 +440,10 @@ func sameSize(b [][]byte) bool {
 func (l *Link) inbound() {
 	defer l.wg.Done()
 	n, size := batch, maxDatagram
-	if useGRO && l.r.EnableGRO() {
+	if l.fake != nil {
+		// Whole IP packets, which the card may have merged.
+		n, size = groBatch, 65535
+	} else if useGRO && l.r.EnableGRO() {
 		n, size = groBatch, 65535
 	}
 	bufs, sizes, from := make([][]byte, n), make([]int, n), make([]netip.AddrPort, n)
@@ -416,18 +469,56 @@ func (l *Link) inbound() {
 			l.tun.Write(pkt)
 		}
 	}
+	var peer netip.AddrPort
+	// one takes in one datagram (its carrier's wrapping gone) from.
+	one := func(d []byte, from netip.AddrPort) {
+		typ, pkt, seq, err := l.codec.openSeq(d)
+		if err != nil {
+			l.BadDatagrams.Add(1)
+			return
+		}
+		peer = from
+		if typ == typeParity {
+			if l.vnet {
+				gro.Flush(write) // what came before goes first
+			}
+			l.fecr.parity(pkt, deliver)
+			return
+		}
+		if typ != typeData || len(pkt) == 0 {
+			return
+		}
+		l.fecr.data(seq, pkt)
+		if l.vnet {
+			gro.Add(d[off-offload.HdrLen : off+len(pkt)])
+		} else {
+			l.tun.Write(pkt)
+		}
+	}
 	for {
-		k, err := l.r.Read(bufs, sizes, from)
+		var k int
+		var err error
+		if l.fake != nil {
+			k, err = l.fake.read(bufs, sizes)
+		} else {
+			k, err = l.r.Read(bufs, sizes, from)
+		}
 		if err != nil {
 			if !l.closed() {
 				log.Printf("obfs %s: receive: %v", l.cfg.Name, err)
 			}
 			return
 		}
-		var peer netip.AddrPort
+		peer = netip.AddrPort{}
 		for i := range k {
 			if sizes[i] < 0 {
 				l.BadDatagrams.Add(1)
+				continue
+			}
+			if l.fake != nil {
+				if !l.fake.datagrams(bufs[i][:sizes[i]], one) {
+					l.BadDatagrams.Add(1)
+				}
 				continue
 			}
 			seg := l.r.Segment(i)
@@ -443,34 +534,13 @@ func (l *Link) inbound() {
 						continue
 					}
 				}
-				typ, pkt, seq, err := l.codec.openSeq(d)
-				if err != nil {
-					l.BadDatagrams.Add(1)
-					continue
-				}
-				peer = from[i]
-				if typ == typeParity {
-					if l.vnet {
-						gro.Flush(write) // what came before goes first
-					}
-					l.fecr.parity(pkt, deliver)
-					continue
-				}
-				if typ != typeData || len(pkt) == 0 {
-					continue
-				}
-				l.fecr.data(seq, pkt)
-				if l.vnet {
-					gro.Add(d[off-offload.HdrLen : off+len(pkt)])
-				} else {
-					l.tun.Write(pkt)
-				}
+				one(d, from[i])
 			}
 		}
 		if l.vnet {
 			gro.Flush(write)
 		}
-		if l.pre != 0 && peer.IsValid() {
+		if l.pre != 0 && l.fake == nil && peer.IsValid() {
 			// DNS queries come from a port of their own; ours go to port 53.
 			peer = netip.AddrPortFrom(peer.Addr(), l.cfg.Remote.Port())
 		}

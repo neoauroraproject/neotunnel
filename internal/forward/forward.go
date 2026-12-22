@@ -46,6 +46,10 @@ type Rule struct {
 	Mark uint32
 	// Key identifies the forward for its traffic counters ("tcp/443").
 	Key string
+	// SNAT is this server's fixed address of the smart tunnel the forward
+	// is on (see config.Smart): its connections leave from it, whichever
+	// member (Iface, Lanes) carries them, so a switch keeps them alive.
+	SNAT netip.Addr
 }
 
 // dnat is the rule's address family as nft names it in meta nfproto and in
@@ -175,6 +179,9 @@ type Protect struct {
 	Remote netip.Addr
 	Proto  int    // outer IP protocol
 	Port   uint16 // UDP destination port, for UDP-based tunnels
+	// FakeTCP: TCP segments to Port that NeoObfs takes in itself (see
+	// obfs/faketcp_linux.go); the kernel must not answer them.
+	FakeTCP bool
 }
 
 // transparentMark tags connections forwarded transparently on this node so

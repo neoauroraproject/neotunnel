@@ -63,7 +63,7 @@ func Run(ctx context.Context) error {
 			log.Printf("probe server: %v", err)
 		}
 	}()
-	srv := &agent.Server{ID: id, Probe: ps, Started: time.Now(), Applied: poke}
+	srv := &agent.Server{ID: id, Probe: ps, Started: time.Now(), Applied: poke, PeerMoved: peerMoved}
 	// The agent's own port, picked once at random (the main server learns
 	// it from the node's status), and 7710 on nodes paired there before.
 	st, err := config.Update(func(s *config.State) error {
@@ -112,10 +112,13 @@ func Run(ctx context.Context) error {
 	go watchPeers(ctx, id)
 	go watchMasters(ctx, tracker, poke)
 	go watchAddress(ctx)
+	go watchCountry(ctx)
 	go watchGuard(ctx)
 	go watchNet(ctx, poke)
 	webhook.Watch()
-	go nightly(ctx, id)
+	sr := newSmartRunner(ctx, id)
+	go sr.run(ctx)
+	go nightly(ctx, id, sr)
 	go telegram.Watch(ctx, telegram.Deps{
 		Summaries: func() map[string]traffic.Summary { return store.Summaries(time.Now()) },
 		Metrics:   func(rng string, keys []string) metrics.View { return history.Query(rng, keys, time.Now()) },

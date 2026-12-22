@@ -98,11 +98,7 @@ func (s *State) OtherListeners() []string {
 		if t.Port == 0 {
 			continue
 		}
-		proto := "udp"
-		if ki, err := LookupKind(t.Kind); err == nil && ki.TCP {
-			proto = "tcp"
-		}
-		ours[PortKey(proto, t.Port)] = true
+		ours[PortKey(t.PortProto(), t.Port)] = true
 		for _, p := range t.RelayPorts {
 			ours[PortKey("tcp", p)] = true
 		}

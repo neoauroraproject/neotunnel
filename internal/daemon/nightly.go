@@ -32,7 +32,7 @@ func nextNight(now time.Time) time.Time {
 	return at
 }
 
-func nightly(ctx context.Context, id *identity.Identity) {
+func nightly(ctx context.Context, id *identity.Identity, sr *smartRunner) {
 	failover.SetSpeeds(speedlog.Latest())
 	for {
 		select {
@@ -46,6 +46,7 @@ func nightly(ctx context.Context, id *identity.Identity) {
 		}
 		testAll(ctx, id, st)
 		failover.SetSpeeds(speedlog.Latest())
+		smartNightly(ctx, sr, st)
 	}
 }
 
