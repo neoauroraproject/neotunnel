@@ -96,6 +96,7 @@ func streamRound(hub *transport.Hub, name string) (sent, got int, rtt time.Durat
 func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracker, hub *transport.Hub, reconcile func()) {
 	rec := newRecovery()
 	auto := newAutoCrypt()
+	rx := newRxWatch()
 	classes := map[string]string{} // last logged health class, by tunnel
 	t := time.NewTicker(healthEvery)
 	defer t.Stop()
@@ -130,11 +131,16 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 				go func(name, addr string) {
 					defer wg.Done()
 					sent, got, rtt := pingRound(ctx, addr)
-					tr.RecordRound(name, sent, got, rtt)
+					tr.RecordRoundBusy(name, sent, got, rtt, rx.busy(engine.Ifname(name), time.Now()))
 				}(tn.Name, far)
 			}
 			wg.Wait()
 			tr.Forget(keep)
+			devs := map[string]bool{}
+			for n := range keep {
+				devs[engine.Ifname(n)] = true
+			}
+			rx.forget(devs)
 			logHealth(tr.Snapshot(), classes)
 			// Forwards first: with a backup that works, not being cut off
 			// comes before fixing the tunnel. They move as soon as the tunnel

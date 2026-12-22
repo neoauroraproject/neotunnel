@@ -102,3 +102,24 @@ func TestQuiet(t *testing.T) {
 		t.Fatal("a shorter quiet period replaced a longer one")
 	}
 }
+
+func TestBusyRoundIsNotBad(t *testing.T) {
+	tr := New()
+	for range 5 {
+		tr.RecordRoundBusy("t", 5, 1, 30*time.Millisecond, true)
+	}
+	for range 3 {
+		tr.RecordRoundBusy("t", 5, 0, 0, true)
+	}
+	s := tr.Snapshot()["t"]
+	if s.Bad != 0 || s.Loss != 0 || s.Grade != GradeOK || !s.Busy || !s.Passes {
+		t.Fatalf("a busy tunnel's lost probes counted: %+v", s)
+	}
+	// Not busy: the same losses are bad.
+	for range 3 {
+		tr.RecordRoundBusy("t", 5, 0, 0, false)
+	}
+	if s := tr.Snapshot()["t"]; s.Bad != 3 || s.Busy {
+		t.Fatalf("an idle tunnel's losses not counted: %+v", s)
+	}
+}

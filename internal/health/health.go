@@ -59,6 +59,9 @@ type State struct {
 	// ("restarted: lost 95% for 24 s"), at ActionAt (unix).
 	Action   string `json:"action,omitempty"`
 	ActionAt int64  `json:"action_at,omitempty"`
+	// Busy: the latest round lost probes while the tunnel received real
+	// traffic, so the losses were counted as congestion, not as a fault.
+	Busy bool `json:"busy,omitempty"`
 
 	recent []bool // got a reply, newest last
 	rtts   []float64
@@ -86,6 +89,16 @@ func (t *Tracker) Record(tunnel string, ok bool, rtt time.Duration) {
 // RecordRound adds a round of sent probes, got of which came back with an
 // average round-trip time of rtt.
 func (t *Tracker) RecordRound(tunnel string, sent, got int, rtt time.Duration) {
+	t.RecordRoundBusy(tunnel, sent, got, rtt, false)
+}
+
+// RecordRoundBusy is RecordRound for a round during which the tunnel
+// received real traffic (busy). Probes a busy tunnel loses are lost in a
+// full queue, not to a fault: users' traffic fills the path, and the
+// tunnel carries it. So they count neither in the loss nor towards a bad
+// streak, and the traffic itself counts as an answer: a tunnel under load
+// is never restarted, failed over or called down for its own traffic.
+func (t *Tracker) RecordRoundBusy(tunnel string, sent, got int, rtt time.Duration, busy bool) {
 	if sent <= 0 {
 		return
 	}
@@ -93,6 +106,21 @@ func (t *Tracker) RecordRound(tunnel string, sent, got int, rtt time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.state(tunnel)
+	s.Busy = busy && got < sent
+	if s.Busy {
+		if got == 0 {
+			// No probe came back, but the far end's traffic did.
+			s.recent = append(s.recent, true)
+			if len(s.recent) > Window {
+				s.recent = s.recent[len(s.recent)-Window:]
+			}
+			s.Last, s.LastLoss = time.Now().Unix(), 0
+			s.Bad, s.Good = 0, 0
+			s.tally()
+			return
+		}
+		sent = got
+	}
 	for i := range sent {
 		s.recent = append(s.recent, i < got)
 	}
@@ -118,6 +146,11 @@ func (t *Tracker) RecordRound(tunnel string, sent, got int, rtt time.Duration) {
 	default:
 		s.Bad, s.Good = 0, 0
 	}
+	s.tally()
+}
+
+// tally works out the window's loss, average and grade.
+func (s *State) tally() {
 	lost, sum := 0, 0.0
 	for _, g := range s.recent {
 		if !g {

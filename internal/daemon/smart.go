@@ -67,6 +67,7 @@ type smartRunner struct {
 	ctx    context.Context
 	id     *identity.Identity
 	probes *smart.Probes
+	rx     *rxWatch // members' received traffic, which counts as an answer
 
 	mu     sync.Mutex
 	ss     smart.States
@@ -100,7 +101,7 @@ type swap struct {
 }
 
 func newSmartRunner(ctx context.Context, id *identity.Identity) *smartRunner {
-	return &smartRunner{ctx: ctx, id: id, probes: smart.Live, ss: smart.Load(),
+	return &smartRunner{ctx: ctx, id: id, probes: smart.Live, rx: newRxWatch(), ss: smart.Load(),
 		busy: map[string]bool{}, saving: map[string]bool{}, next: map[string]time.Time{}, seen: map[string]time.Time{},
 		swap: map[string]swap{}, lastOK: map[string]bool{}, downFor: map[string]time.Duration{}}
 }
@@ -227,6 +228,12 @@ func (r *smartRunner) probe(member, far string, timeout time.Duration, at time.T
 		log.Printf("smart tunnels: probes go out again")
 	}
 	rtt, ok := p.echo(r.ctx, a.Unmap(), timeout)
+	// Measured on every probe, so the rate is there when one is lost.
+	busy := r.rx.busy(engine.Ifname(member), time.Now())
+	if !ok && busy {
+		r.probes.Alive(member, at)
+		return
+	}
 	r.probes.Add(member, ok, rtt, at)
 }
 

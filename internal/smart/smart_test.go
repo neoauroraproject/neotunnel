@@ -311,3 +311,15 @@ func TestDecideDampedNotStranded(t *testing.T) {
 		t.Fatalf("on %s, want d-2 once d-1 went silent", x.act)
 	}
 }
+
+func TestAliveIsNotAMiss(t *testing.T) {
+	p := NewProbes()
+	now := time.Now()
+	p.Add("m", true, 20*time.Millisecond, now)
+	p.Add("m", false, 0, now.Add(time.Second))
+	p.Alive("m", now.Add(2*time.Second))
+	s := p.Stats("m")
+	if s.Misses != 0 || !s.Answers(now.Add(2*time.Second)) || s.Sent != 2 {
+		t.Fatalf("traffic not counted as an answer: %+v", s)
+	}
+}

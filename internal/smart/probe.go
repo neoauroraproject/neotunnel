@@ -152,6 +152,23 @@ func (p *Probes) Add(name string, ok bool, rtt time.Duration, at time.Time) {
 	}
 }
 
+// Alive records that a member, whose probe sent at `at` went unanswered,
+// received real traffic meanwhile: it works, and its probe was lost in a
+// queue that traffic fills. Neither a miss nor a sample: the member's
+// ping and loss stay what its answered probes say.
+func (p *Probes) Alive(name string, at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.get(name)
+	m.misses = 0
+	if at.After(m.lastOK) {
+		m.lastOK = at
+	}
+	if m.okSince.IsZero() {
+		m.okSince = at
+	}
+}
+
 // Reset forgets a member's probes (it was remade, say).
 func (p *Probes) Reset(name string) {
 	p.mu.Lock()

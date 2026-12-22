@@ -84,6 +84,30 @@ ip -n $EDGE -d link show nt-t1 | grep -q ip6tnl || fail "ipip6 missing on edge"
 ip netns exec $HUB ping -c 3 -W 2 10.77.0.2 >/dev/null || fail "ping through 6to4 (IPv4 over ipip6 over sit)"
 pass "6to4 stack up, IPv4 ping through it works"
 
+# 2b. Under load, probes are lost in the queue with the rest: a tunnel that
+#     receives real traffic is not restarted for them (it would cut every
+#     connection it carries). Edge drops t1's probes; a download runs
+#     through t1. Once it ends, the same losses restart t1.
+ip netns exec $EDGE nft -f - <<NFT || fail "nft: drop probes"
+table inet e2e_probe {
+  chain i {
+    type filter hook input priority -500; policy accept;
+    iifname "nt-t1" icmp type echo-request drop
+  }
+}
+NFT
+head -c 120000000 /dev/zero > "$WORK/www/busy"
+ip netns exec $HUB curl -s --limit-rate 2M -o /dev/null "http://10.77.0.2:8080/busy" &
+busypid=$!
+sleep 50
+grep -q "tunnel t1.*restarting" "$WORK/hub.log" && fail "t1 restarted while it carried traffic"
+kill $busypid 2>/dev/null; rm -f "$WORK/www/busy"
+for i in $(seq 60); do grep -q "tunnel t1.*restarting it on both servers" "$WORK/hub.log" && break; sleep 1; done
+grep -q "tunnel t1.*restarting it on both servers" "$WORK/hub.log" || fail "an idle tunnel losing its probes was not restarted"
+ip netns exec $EDGE nft delete table inet e2e_probe
+for i in $(seq 30); do ip netns exec $HUB ping -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 && break; sleep 1; done
+pass "a tunnel carrying traffic keeps going when its probes are lost; an idle one is restarted"
+
 # 2b. Display names: renaming changes only the label, on both servers; the
 #     running tunnel (same interfaces) keeps passing traffic.
 idx_hub=$(ip -n $HUB -o link show nt-t1 | cut -d: -f1)
