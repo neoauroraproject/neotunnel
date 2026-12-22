@@ -4348,7 +4348,7 @@
   function openWizard(preset = {}) {
     const ov = S.ov, d = ov.defaults || {};
     S.wiz = Object.assign({
-      step: 1, dest: ov.peers.length ? "peer" : "new", peer: ov.peers.length ? ov.peers[0].name : "", newName: "", newIP: "", remote: "",
+      step: 1, dest: ov.peers.length ? "peer" : "new", peer: ov.peers.length === 1 ? ov.peers[0].name : "", newName: "", newIP: "", remote: "",
       mode: "6to4", name: "", port: "", fwd: "", fwdTo: "", proto: "both", busy: false, anim: "",
       underlay: "ipv4", local6: ov.node.address6 || "", remote6: "", checks: {}, speeds: {}, checkingAll: false,
       protect: d.obfs ? "obfs" : d.encrypt === "auto" ? "auto" : d.encrypt ? "ipsec" : "none", encrypt: d.encrypt && d.encrypt !== "auto" ? d.encrypt : "aes-gcm-128",
@@ -4597,13 +4597,13 @@
   // reserves; the rest has defaults.
   function smartNewView() {
     const m = S.modal, ps = (S.ov.peers || []).filter((x) => x.paired);
-    if (!m.peer) m.peer = (ps.find((x) => x.smart) || ps[0] || {}).name || "";
+    if (!m.peer && ps.length === 1) m.peer = ps[0].name;
     const p = peer(m.peer), cc = ((p && p.country) || "").toLowerCase();
     let name = cc || m.peer.slice(0, 8);
     for (let i = 2; smartOf(name) || tunnel(name); i++) name = (cc || m.peer.slice(0, 8)) + i;
     const old = p && !p.smart;
     return html`${modalHead("ساخت تانل هوشمند" + (m.pick ? "" : " تا " + (p ? plabel(p) : m.peer)))}<form data-form="smart-new"><div class="body stack">
-        ${m.pick ? html`<div class="field"><label for="sm-peer">سرور مقصد</label><select id="sm-peer" class="input" data-act="sm-peer">${ps.map((x) => html`<option value="${x.name}" ${x.name === m.peer ? "selected" : ""}>${plabel(x)}${x.smart ? "" : " (نسخه‌ی قدیمی)"}</option>`)}</select></div>` : ""}
+        ${m.pick ? html`<div class="field"><label for="sm-peer">سرور مقصد</label><select id="sm-peer" class="input" data-act="sm-peer" required>${m.peer ? "" : html`<option value="" selected disabled>انتخاب کنید…</option>`}${ps.map((x) => html`<option value="${x.name}" ${x.name === m.peer ? "selected" : ""}>${plabel(x)}${x.smart ? "" : " (نسخه‌ی قدیمی)"}</option>`)}</select></div>` : ""}
         ${old ? html`<div class="note warn small">نسخه‌ی ${plabel(p)} تانل هوشمند ندارد. اول از صفحه‌ی سرورها ارتقایش دهید.</div>` : ""}
         <div class="help">همه‌ی پروتکل‌ها با تانل موقت تست می‌شوند (حدود یک تا دو دقیقه). بهترین، تانل فعال می‌شود و بعدی، ترجیحاً از خانواده‌ی دیگر، رزرو آماده. یک جفت IP ثابت هم می‌گیرد که با عوض شدن تانل فعال عوض نمی‌شود.</div>
         <div class="grid2"><div class="field"><label for="sm-name">شناسه</label><input id="sm-name" class="input ltr" name="name" value="${name}" maxlength="10" pattern="[a-z0-9][a-z0-9-]{0,9}" required autocomplete="off"><span class="help">حروف کوچک انگلیسی، عدد و خط تیره.</span></div>
@@ -4614,7 +4614,7 @@
         <div class="field"><label for="sm-fwd">فوروارد پورت (اختیاری)</label><input id="sm-fwd" class="input ltr" name="forward" placeholder="443,8443" autocomplete="off"></div></div>
         <label class="check"><input type="checkbox" name="quick"> فقط بررسی اتصال، بدون تست سرعت (سریع‌تر؛ کمترین پینگ برنده است)</label>
       </div>
-      <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit" ${old ? "disabled" : ""}>${I.bolt(16)} تست و ساخت</button></footer></form>`;
+      <footer><span class="grow"></span><button class="btn ghost" type="button" data-act="close">انصراف</button><button class="btn primary" type="submit" ${old || !p ? "disabled" : ""}>${I.bolt(16)} تست و ساخت</button></footer></form>`;
   }
 
   // A removed server that couldn't be told to drop our tunnels.
@@ -4913,7 +4913,9 @@
       w.carrier = el.dataset.value; w.protect = "obfs";
       // NeoObfs carries kernel tunnels: not the TCP ones or a layer-2 one
       // without a port. GRE carries IPv4 and IPv6.
-      if (mode.tcp || mode.stream || mode.layer === 2 || (mode.crypt && mode.name !== "wireguard")) w.mode = "gre";
+      // 6to4 (two tunnels, IPv6 in the middle) is the plain default, not a
+      // choice: inside NeoObfs, GRE does the same in one.
+      if (mode.tcp || mode.stream || mode.layer === 2 || (mode.crypt && mode.name !== "wireguard") || SIT_MODES.includes(w.mode)) w.mode = "gre";
       drawModal(); runCheck(false);
     },
     "wiz-gaming"(el) {
