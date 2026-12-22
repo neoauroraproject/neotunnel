@@ -1511,7 +1511,7 @@
   }
   function viewTunnelGroups(ts) {
     if (S.tview === undefined) S.tview = store("nt.tview") || "rows";
-    if (S.tview !== "cards") S.tview = "rows";
+    if (S.tview !== "cards" && S.tview !== "grid") S.tview = "rows";
     if (!S.tfold) { try { S.tfold = JSON.parse(store("nt.tfold") || "[]"); } catch { S.tfold = []; } }
     const filter = S.tfilter || "all", q = (S.tq || "").trim().toLowerCase();
     const bad = ts.filter(tproblem).length, many = ts.length > 4;
@@ -1522,8 +1522,20 @@
         <div class="seg" role="radiogroup" aria-label="فیلتر"><button type="button" role="radio" aria-checked="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-act="tfilter" data-value="all">همه <span class="faint">${ts.length}</span></button><button type="button" role="radio" aria-checked="${filter === "bad"}" class="${filter === "bad" ? "on" : ""}" data-act="tfilter" data-value="bad" ${bad ? "" : "disabled"}>مشکل‌دار <span class="faint">${bad}</span></button></div>
         ${many ? html`<input id="t-q" class="input" type="search" placeholder="جستجوی تانل" value="${S.tq || ""}" aria-label="جستجوی تانل" style="max-width:220px">` : ""}
         <span class="grow"></span>
-        <div class="seg" role="radiogroup" aria-label="نما"><button type="button" role="radio" aria-checked="${S.tview === "rows"}" class="${S.tview === "rows" ? "on" : ""}" data-act="tview" data-value="rows" title="فهرست فشرده">فهرست</button><button type="button" role="radio" aria-checked="${S.tview === "cards"}" class="${S.tview === "cards" ? "on" : ""}" data-act="tview" data-value="cards" title="کارت‌ها">کارت</button></div>
+        <div class="seg" role="radiogroup" aria-label="نما"><button type="button" role="radio" aria-checked="${S.tview === "rows"}" class="${S.tview === "rows" ? "on" : ""}" data-act="tview" data-value="rows" title="فهرست فشرده">فهرست</button><button type="button" role="radio" aria-checked="${S.tview === "cards"}" class="${S.tview === "cards" ? "on" : ""}" data-act="tview" data-value="cards" title="کارت‌ها، جدا برای هر سرور">کارت</button><button type="button" role="radio" aria-checked="${S.tview === "grid"}" class="${S.tview === "grid" ? "on" : ""}" data-act="tview" data-value="grid" title="همه‌ی کارت‌ها کنار هم، مثل نمای قدیمی">کنار هم</button></div>
       </div>`;
+    if (S.tview === "grid") {
+      // The earlier page: every tunnel's card side by side, whatever server
+      // it goes to; smart tunnels first.
+      const sms = smarts();
+      const net = shown.filter((t) => !t.stream), conn = shown.filter((t) => t.stream);
+      const cards = (list) => html`<section class="tgroup tflat"><div class="tcards">${list.map((t) => tunnelCard(t, ps["p:" + t.name]))}</div></section>`;
+      return html`${bar}${sms.length ? html`<div class="tchains tflat-smart">${sms.map(smartStrip)}</div>` : ""}
+        ${shown.length ? "" : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}
+        ${conn.length && net.length ? html`<h3 class="tsec">تانل‌های شبکه</h3>` : ""}${net.length ? cards(net) : ""}
+        ${conn.length ? html`<h3 class="tsec">تانل‌های اتصال (مثل FRP)</h3>${cards(conn)}` : ""}
+        ${open ? tunnelDetailPanel(open) : ""}`;
+    }
     const roles = troles();
     const groups = tgroups(shown).map(([k, list]) => {
       const p = k.startsWith("ip:") ? null : peer(k), folded = S.tfold.includes(k) && !(open && list.includes(open));

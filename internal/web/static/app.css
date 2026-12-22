@@ -837,6 +837,9 @@ details.adv > .in { padding: 4px 16px 16px; display: flex; flex-direction: colum
 .tg-sum { margin-inline-start: auto; color: var(--ink-3); }
 .tg-sum .ok { color: var(--ok); } .tg-sum .bad { color: var(--bad); }
 .tgroup > .tcards { padding: 0 14px 14px; }
+.tgroup.tflat { background: none; border: 0; box-shadow: none; overflow: visible; }
+.tgroup.tflat > .tcards { padding: 0; }
+.tflat-smart { padding: 0; margin-bottom: 14px; }
 .trows { border-top: 1px solid var(--line); }
 .trow { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .trow:last-child { border-bottom: 0; }
