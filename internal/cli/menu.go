@@ -385,7 +385,7 @@ func (s *session) createTunnel(peer string) {
 			{"Encrypt (IPsec)", "AES-GCM in the kernel, keys from the tunnel secret", false},
 			{"Obfuscate (NeoObfs)", "encrypted UDP that looks like random noise; needs a port", false},
 			{"Obfuscate as DNS", "NeoObfs packets sent as DNS queries to port 53, for paths that cut other flows", false},
-			{"Obfuscate as TCP", "NeoObfs packets inside what looks like one TCP connection, for paths that block or slow down UDP", false},
+			{"Obfuscate as TCP (FakeTCP, UDP inside TCP)", "like udp2raw: NeoObfs packets inside what looks like one TCP connection, for paths that block or slow down UDP", false},
 		}
 		dnsAt, fakeAt := 3, 4
 		if mode.TCP {

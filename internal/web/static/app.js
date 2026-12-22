@@ -3971,13 +3971,23 @@
       ${w.dest === "remote" ? html`<div class="field"><label for="w-rm">IP دستگاه مقابل</label><input id="w-rm" class="input ltr" data-bind="wiz.remote" value="${w.remote}" placeholder="203.0.113.10"><span class="help">آن طرف را خودتان (مثلاً روی میکروتیک) با همان نوع تانل تنظیم کنید.</span></div>` : ""}`;
   }
 
+  // Filter-bypass carriers of NeoObfs, offered beside the tunnel kinds so
+  // they can be found: each is a tunnel inside NeoObfs with that carrier.
+  const CARRIERS = [
+    ["faketcp", "FakeTCP (UDP داخل TCP)", "مثل udp2raw: بسته‌ها شبیه یک اتصال TCP معمولی می‌روند، برای مسیری که UDP را می‌بندد یا کند می‌کند. کندی «TCP روی TCP» را ندارد.", ["شبیه TCP", "رمزدار"]],
+    ["dns", "NeoObfs به شکل DNS", "هر بسته یک کوئری DNS به پورت ۵۳ سرور مقابل است، برای مسیری که جز DNS بقیه‌ی اتصال‌ها را بعد از چند بسته قطع می‌کند.", ["پورت ۵۳", "رمزدار"]],
+  ];
+  const wizCarrier = (w) => (w.dest !== "remote" && w.protect === "obfs" && (w.carrier === "faketcp" || w.carrier === "dns") ? w.carrier : "");
+  const carrierField = (w) => html`<div class="field"><span class="lbl">حامل NeoObfs</span><div class="seg" role="radiogroup">${[["", "UDP (سریع‌ترین)"], ["faketcp", "FakeTCP، شبیه TCP"], ["dns", "DNS، پورت ۵۳"]].map(([v, l]) => html`<button type="button" role="radio" aria-checked="${(w.carrier || "") === v}" class="${(w.carrier || "") === v ? "on" : ""}" data-act="set" data-path="wiz.carrier" data-value="${v}">${l}</button>`)}</div>
+      <span class="help">${w.carrier === "faketcp" ? "بسته‌ها داخل چیزی می‌روند که شبیه یک اتصال TCP است؛ برای مسیری که UDP را می‌بندد یا کند می‌کند. پورت تانل پورت TCP آن است و نباید دست برنامه‌ی دیگری (مثلاً X-UI) باشد." : w.carrier === "dns" ? "هر بسته یک کوئری DNS به پورت ۵۳ است؛ پورت را خالی بگذارید (۵۳)." : "پیش‌فرض و سریع‌ترین. اگر UDP بسته یا کند است FakeTCP، و اگر فقط DNS رد می‌شود DNS را انتخاب کنید."}</span></div>`;
+
   function wizProto(w) {
     const ov = S.ov, v6 = w.underlay === "ipv6", p6 = wizPeer(w);
     const ok = (m) => !(w.dest === "remote" && m.peer) && !(v6 && SIT_MODES.includes(m.name));
     const groups = [["لایه ۳، ترافیک IP", (m) => m.layer === 3 && !m.crypt && !m.tcp], ["رمزدار", (m) => m.crypt && !m.stream], ["لایه ۲، Ethernet", (m) => m.layer === 2], ["آخرین راه، وقتی فقط TCP رد می‌شود", (m) => m.tcp && !m.stream], ["تانل اتصال (مثل FRP)", (m) => m.stream]];
     const card = (m) => {
       const pi = PROTO[m.name] || {}, c = w.checks[checkKey(w, m.name, false)];
-      return html`<button type="button" class="choice ${w.mode === m.name ? "on" : ""}" data-act="wiz-mode" data-mode="${m.name}">
+      return html`<button type="button" class="choice ${w.mode === m.name && !wizCarrier(w) ? "on" : ""}" data-act="wiz-mode" data-mode="${m.name}">
         <b>${pi.t || m.title}${w.gaming ? (m.name === gameBest(w) ? html` <span class="tag lock">کمترین پینگ</span>` : notForGames(m) ? html` <span class="tag warn">برای بازی نه</span>` : "") : pi.rec && !v6 ? html` <span class="tag lock">پیشنهادی</span>` : ""}</b>
         <span>${pi.best || ""}</span>
         <span class="facts"><span class="tag">سربار ${pi.over || "?"} بایت</span>${m.udp ? html`<span class="tag">UDP</span>` : ""}${m.stream ? html`<span class="tag">TCP · اتصال به اتصال</span>` : m.tcp ? html`<span class="tag warn">TCP · کند با افت بسته</span>` : ""}${m.crypt ? html`<span class="tag lock">${I.lock(11)} رمزدار</span>` : ""}</span>
@@ -3995,10 +4005,13 @@
             <div class="field"><label for="w-r6">IPv6 مقصد</label><input id="w-r6" class="input ltr" data-bind="wiz.remote6" value="${w.remote6}" placeholder="2001:db8::2"><span class="help">${p6 && p6.address6 ? "از خود سرور مقصد گرفته شد." : "IPv6 عمومی سرور مقصد."}</span></div></div>
           <span class="help">وقتی مسیر IPv4 شلوغ یا محدود است. GRE و IPIP به نسخه‌ی IPv6 خود تبدیل می‌شوند؛ 6to4 که خودش روی IPv4 است اینجا نیست.</span>`
         : html`<span class="help">بیشتر سرورها فقط IPv4 دارند؛ اگر هر دو سرور IPv6 دارند، IPv6 هم امتحان کنید.</span>`}</div>
-      <div class="guide">${I.alert(15)}<div><b>چه انتخاب کنم؟</b> اگر مطمئن نیستید <b>${v6 ? "GRE" : "6to4"}</b> را انتخاب کنید. اگر وصل نشد، در مرحله‌ی بعد آن را روی یک پورت UDP اجرا کنید یا WireGuard را امتحان کنید.
+      <div class="guide">${I.alert(15)}<div><b>چه انتخاب کنم؟</b> اگر مطمئن نیستید <b>${v6 ? "GRE" : "6to4"}</b> را انتخاب کنید. اگر وصل نشد، در مرحله‌ی بعد آن را روی یک پورت UDP اجرا کنید یا WireGuard را امتحان کنید. اگر UDP بسته یا کند است، <b>FakeTCP</b>.
         ${canCheck(w) && !v6 ? html`<div style="margin-top:8px"><button type="button" class="btn sm" data-act="wiz-check-all" ${w.checkingAll ? "disabled" : ""}>${w.checkingAll ? html`<i class="spin"></i> در حال بررسی همه…` : html`${I.gauge(14)} بررسی سریع همه`}</button> <span class="faint small">همه با هم، حدود ۱۵ ثانیه</span></div>` : ""}</div></div>
+      ${w.dest === "remote" ? "" : html`<div class="group"><span class="lbl">عبور از فیلتر، وقتی UDP بسته یا کند است</span><div class="choices">${CARRIERS.map(([v, t, d, tags]) => html`<button type="button" class="choice ${wizCarrier(w) === v ? "on" : ""}" data-act="wiz-carrier" data-value="${v}">
+          <b>${t} <span class="tag lock">جدید</span></b><span>${d}</span><span class="facts">${tags.map((x) => html`<span class="tag">${x}</span>`)}</span></button>`)}</div></div>`}
       ${groups.map(([title, f]) => { const ms = ov.modes.filter(ok).filter(f); return ms.length ? html`<div class="group"><span class="lbl">${title}</span><div class="choices">${ms.map(card)}</div></div>` : ""; })}
       ${(() => { const c = w.checks[checkKey(w, w.mode, false)]; return c && c.state === "bad" ? html`<div class="note ${c.cfg ? "warn" : "bad"}"><b>${PROTO[w.mode] ? PROTO[w.mode].t : w.mode}:</b> <span title="${c.err || ""}">${errText(c.err)}</span></div>` : ""; })()}
+      ${wizCarrier(w) ? html`<div class="note"><b>${CARRIERS.find(([v]) => v === wizCarrier(w))[1]}</b> روی تانل <b>${sel ? sel.t : w.mode}</b> ساخته می‌شود (تانل داخل NeoObfs، NeoObfs ${wizCarrier(w) === "dns" ? "به شکل کوئری DNS" : "داخل بسته‌های TCP"}). نوع تانل زیرین را هم می‌توانید از فهرست پایین عوض کنید؛ در مرحله‌ی بعد «محافظت» روی NeoObfs و حامل روی ${wizCarrier(w) === "dns" ? "DNS" : "FakeTCP"} است. هر دو سرور باید نسخه‌ی ۱٫۰ به بعد باشند.</div>` : ""}
       ${sel ? html`<div class="proto-info"><div><span class="k">لایه و محتوا</span>لایه ${sel.layer}، ${sel.carry}</div><div><span class="k">سربار</span>${sel.over} بایت</div>
         <div><span class="k">رمزنگاری</span>${sel.crypt}</div><div><span class="k">میکروتیک</span>${sel.mt}</div></div>
         <p class="help" style="margin:0">${sel.d}</p>` : ""}
@@ -4070,13 +4083,13 @@
         </div>
         ${w.protect === "auto" ? html`<span class="help">ترتیب: بدون رمز، AES-128، AES-256، ChaCha20، NeoObfs. هر بار تانل روی هر دو سرور ری‌استارت می‌شود. اگر پورت‌ها پشتیبانِ سالم داشته باشند، فوری به آن می‌روند و این تانل فقط بررسی می‌شود تا سالم شود.</span>` : ""}
         ${w.protect === "ipsec" ? html`<select class="input" data-bind="wiz.encrypt" style="max-width:300px;margin-top:10px" aria-label="الگوریتم">${ov.ciphers.map((c) => html`<option value="${c.name}" ${w.encrypt === c.name ? "selected" : ""}>${c.title}${c.name === lightCipher(w.peer).name ? " · سبک‌ترین برای این سرورها" : ""}</option>`)}</select>
-          <span class="help">${lightCipher(w.peer).why}</span>` : ""}</div>`
+          <span class="help">${lightCipher(w.peer).why}</span>` : ""}</div>${w.protect === "obfs" ? carrierField(w) : ""}`
         : w.mode === "wireguard" && w.dest !== "remote" ? html`<div class="field"><span class="lbl">مبهم‌سازی</span><div class="choices">
           <button type="button" class="choice ${wizProt(w, mode) === "none" ? "on" : ""}" data-act="wiz-protect" data-value="none"><b>WireGuard خالص</b><span>سریع‌ترین؛ رمزنگاری خود WireGuard در کرنل. ولی دست‌دادن (handshake) WireGuard برای DPI قابل تشخیص است.</span></button>
           <button type="button" class="choice ${wizProt(w, mode) === "obfs" ? "on" : ""}" data-act="wiz-protect" data-value="obfs"><b>${I.mask(15)} WireGuard داخل NeoObfs</b><span>بسته‌های WireGuard داخل NeoObfs می‌روند و روی مسیر مثل نویز دیده می‌شوند؛ وقتی WireGuard بسته یا کند می‌شود. کندتر است، چون NeoObfs در فضای کاربر اجرا می‌شود و دو بار رمز می‌شود.</span></button>
-        </div></div>`
+        </div></div>${wizProt(w, mode) === "obfs" ? carrierField(w) : ""}`
         : html`<div class="note">${mode.crypt ? `${pi.t || w.mode} خودش رمزنگاری می‌کند؛ لایه‌ی دیگری لازم نیست.` : "برای دستگاه دیگر، رمزنگاری را با WireGuard انجام دهید."}</div>`}
-      ${wizNoPort(w) ? html`<div class="note">${pi.t || w.mode} با میکروتیک بدون پورت اجرا می‌شود (RouterOS آن را داخل UDP نمی‌برد). اگر مسیر این پروتکل را می‌بندد یا میکروتیک پشت NAT است، WireGuard را انتخاب کنید.</div>` : html`<div class="field"><span class="lbl lbl-i"><label for="w-port">پورت UDP</label> <span class="tag ${mode.udp || w.protect === "obfs" ? "" : "ok"}">${mode.udp || w.protect === "obfs" ? "اختیاری" : "لازم نیست"}</span></span>
+      ${wizNoPort(w) ? html`<div class="note">${pi.t || w.mode} با میکروتیک بدون پورت اجرا می‌شود (RouterOS آن را داخل UDP نمی‌برد). اگر مسیر این پروتکل را می‌بندد یا میکروتیک پشت NAT است، WireGuard را انتخاب کنید.</div>` : html`<div class="field"><span class="lbl lbl-i"><label for="w-port">پورت ${wizCarrier(w) === "faketcp" ? "TCP" : "UDP"}</label> <span class="tag ${mode.udp || w.protect === "obfs" ? "" : "ok"}">${mode.udp || w.protect === "obfs" ? "اختیاری" : "لازم نیست"}</span></span>
         <div class="pf"><input id="w-port" class="input ltr" type="number" min="1" max="65535" data-bind="wiz.port" value="${w.port}" placeholder="${mode.udp || w.protect === "obfs" ? "خودکار" : "خالی = پروتکل خام"}" style="max-width:220px" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}><button type="button" class="btn sm" data-act="random-port" data-path="wiz.port" data-proto="udp" title="یک پورت آزاد تصادفی بین ۲۰۰۰۰ و ۶۰۰۰۰" ${v6 && fou && w.protect !== "obfs" ? "disabled" : ""}>${I.dice(14)} تصادفی</button></div>
         <span class="help">${v6 && fou && w.protect !== "obfs" ? "روی IPv6، GRE و IPIP بدون پورت اجرا می‌شوند." : mode.udp || w.protect === "obfs" ? "خالی بگذارید تا یک پورت آزاد خودکار انتخاب شود؛ فقط اگر پورت خاصی می‌خواهید آن را بدهید." : html`<b>${pi.t || w.mode} پورت نمی‌خواهد؛ خالی بگذارید</b>، که سریع‌ترین حالت هم هست. فقط اگر تانل وصل نشد (مسیر این پروتکل را می‌بندد)، یک پورت بدهید تا داخل UDP برود.`}</span></div>`}`;
   }
@@ -4129,7 +4142,7 @@
   function wizFinish(w) {
     const ov = S.ov, pi = PROTO[w.mode] || {};
     const mode = ov.modes.find((m) => m.name === w.mode) || {};
-    const prot = { none: "بدون رمزنگاری", ipsec: mode.tcp ? cipherTitle(w.encrypt) : `IPsec ${cipherTitle(w.encrypt)}`, obfs: "NeoObfs", wg: "روی WireGuard", auto: "خودکار" }[wizProt(w, mode)];
+    const prot = { none: "بدون رمزنگاری", ipsec: mode.tcp ? cipherTitle(w.encrypt) : `IPsec ${cipherTitle(w.encrypt)}`, obfs: "NeoObfs" + ({ faketcp: " · FakeTCP (شبیه TCP)", dns: " · به شکل DNS" }[w.carrier] || ""), wg: "روی WireGuard", auto: "خودکار" }[wizProt(w, mode)];
     return html`${checkBanner(w)}
       <dl class="summary">
         <div><dt>مقصد</dt><dd>${w.dest === "peer" ? w.peer : w.dest === "new" ? w.newName : html`<span class="ltr">${w.remote}</span>`}</dd></div>
@@ -4137,7 +4150,7 @@
         <div><dt>محافظت</dt><dd>${mode.crypt ? (wizProt(w, mode) === "obfs" ? "رمزنگاری خودِ پروتکل، داخل NeoObfs" : "رمزنگاری خودِ پروتکل") : prot}</dd></div>
         <div><dt>حالت سرعت</dt><dd>${profileName(w.profile)}</dd></div>
         ${w.gaming ? html`<div><dt>گیمینگ</dt><dd>${gameQueue(w) ? `صف هوشمند روی ${gameQueue(w)} Mbit/s (۹۰٪ سرعت اندازه‌گیری‌شده)` : "صف هوشمند: سرعت اندازه گرفته نشد؛ بعد از ساخت در محدودیت‌های تانل حدود ۹۰٪ سرعت تست را بدهید"}</dd></div>` : ""}
-        <div><dt>پورت</dt><dd class="ltr">${w.port ? `${mode.tcp ? "TCP" : "UDP"} ${w.port}` : mode.stream ? "تصادفی" : mode.udp || mode.tcp ? "خودکار" : "پروتکل خام"}${mode.stream ? " + ۲ پورت پشتیبان" : ""}</dd></div>
+        <div><dt>پورت</dt><dd class="ltr">${w.port ? `${mode.tcp || wizCarrier(w) === "faketcp" ? "TCP" : "UDP"} ${w.port}` : mode.stream ? "تصادفی" : mode.udp || mode.tcp ? "خودکار" : "پروتکل خام"}${mode.stream ? " + ۲ پورت پشتیبان" : ""}</dd></div>
         ${mode.stream ? html`<div><dt>جهت</dt><dd>${dirName(w.reverse)}: ${w.reverse ? "سرور مقابل به این سرور وصل می‌شود" : "این سرور به سرور مقابل وصل می‌شود"}</dd></div>` : ""}
       </dl>
       <div class="grid2">
@@ -4175,7 +4188,7 @@
   // picking another one shows that one's results, never the last one's.
   function checkKey(w, mode, opts) {
     const k = { to: w.dest === "peer" ? w.peer : w.dest, mode, u: w.underlay, l6: w.underlay === "ipv6" ? w.local6 : "", r6: w.underlay === "ipv6" ? w.remote6 : "" };
-    if (opts) Object.assign(k, { p: w.protect, e: w.protect === "ipsec" ? w.encrypt : "", port: +w.port || 0 });
+    if (opts) Object.assign(k, { p: w.protect, e: w.protect === "ipsec" ? w.encrypt : "", port: +w.port || 0, c: w.protect === "obfs" ? w.carrier || "" : "" });
     if (opts && isStreamMode(mode)) Object.assign(k, { rev: !!w.reverse, sni: (w.sni || "").trim() });
     return JSON.stringify(k);
   }
@@ -4869,7 +4882,21 @@
       if (p && (p.address6 || p.name !== was)) S.wiz.remote6 = p.address6 || ""; // never the last server's
       drawModal();
     },
-    "wiz-mode"(el) { S.wiz.mode = el.dataset.mode; drawModal(); runCheck(false); },
+    "wiz-mode"(el) {
+      const w = S.wiz;
+      // Leaving a filter-bypass choice for a plain tunnel kind.
+      if (wizCarrier(w)) { w.carrier = ""; w.protect = w.protectBefore || "none"; }
+      w.mode = el.dataset.mode; drawModal(); runCheck(false);
+    },
+    "wiz-carrier"(el) {
+      const w = S.wiz, mode = S.ov.modes.find((m) => m.name === w.mode) || {};
+      if (!wizCarrier(w)) w.protectBefore = w.protect;
+      w.carrier = el.dataset.value; w.protect = "obfs";
+      // NeoObfs carries kernel tunnels: not the TCP ones or a layer-2 one
+      // without a port. GRE carries IPv4 and IPv6.
+      if (mode.tcp || mode.stream || mode.layer === 2 || (mode.crypt && mode.name !== "wireguard")) w.mode = "gre";
+      drawModal(); runCheck(false);
+    },
     "wiz-gaming"(el) {
       const w = S.wiz;
       w.gaming = !!el.dataset.value;
@@ -4886,7 +4913,7 @@
       if (w.underlay === "ipv6" && SIT_MODES.includes(w.mode)) w.mode = "gre";
       drawModal(); runCheck(false);
     },
-    "wiz-protect"(el) { S.wiz.protect = el.dataset.value; drawModal(); runCheck(true); },
+    "wiz-protect"(el) { S.wiz.protect = el.dataset.value; if (el.dataset.value !== "obfs") S.wiz.carrier = ""; drawModal(); runCheck(true); },
     "wiz-check-all"() { checkAll(); },
     "wiz-next"() { const w = S.wiz; w.step++; stepAnim(w, "next"); drawModal(); if (w.step === 2) runCheck(false); if (w.step === 3) { runCheck(true); runSpeed(); } },
     "wiz-back"() { S.wiz.step--; stepAnim(S.wiz, "back"); drawModal(); },
