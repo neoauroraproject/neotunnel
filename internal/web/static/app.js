@@ -866,34 +866,57 @@
   const trim = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s);
   const narrow = () => window.innerWidth < 760;
 
-  // Flow: this server's total on the start side; a ribbon to every tunnel,
-  // as thick as its share of the traffic, orange while it carries some.
+  // The flow's rows: one per far server, whatever its tunnels (a smart
+  // tunnel's members, reserves, several kinds), so five servers are five
+  // ribbons. A server with one plain tunnel keeps that tunnel's row and
+  // switch.
+  function flowRows() {
+    const sms = smarts(), member = new Map();
+    for (const g of sms) for (const m of g.members) member.set(m, g);
+    const order = { bad: 3, warn: 2, off: 1, ok: 0 };
+    return destinations().filter((d) => d.tunnels.length).map((d) => {
+      const ts = d.tunnels, gs = sms.filter((g) => ts.some((t) => member.get(t.name) === g));
+      const r = ts.reduce((a, t) => { const x = rate(t.name); return a + x.rx + x.tx; }, 0);
+      if (ts.length === 1 && !gs.length) return { t: ts[0], rate: r };
+      // What the server's state is: the smart tunnels' active members and
+      // the tunnels outside them (a silent reserve is no problem).
+      const judged = ts.filter((t) => { const g = member.get(t.name); return !g || g.active === t.name; });
+      const st = judged.map(tunHealth).reduce((a, b) => (order[b] > order[a] ? b : a), "ok");
+      const p = peer(d.key), smartTxt = gs.map((g) => { const a = tunnel(g.active); return `هوشمند ${g.label || g.name}${a ? ": " + kindTitle(a) : ""}`; }).join("، ");
+      return { dest: d, p, rate: r, st, n: ts.length, smartTxt };
+    });
+  }
+
+  // Flow: this server's total on the start side; a ribbon to every far
+  // server, as thick as its share of the traffic, orange while it carries
+  // some.
   function flowCard() {
-    const ts = visible(), tr = total(), sum = tr.rx + tr.tx;
+    const rows = flowRows(), tr = total(), sum = tr.rx + tr.tx;
     const head = html`<div class="flow-head"><div><h2 class="flow-title">Traffic<br>flow</h2><div class="sub">ترافیک لحظه‌ای تانل‌ها، دانلود و آپلود با هم</div><div class="flow-total"><b class="ltr">${fmtRate(sum)}</b> مجموع لحظه‌ای</div></div>
       <button class="btn sm" data-act="wizard">${I.plus(14)} تانل جدید</button></div>`;
-    if (!ts.length) return html`${head}<div class="flow-empty"><div>${I.tunnel(34)}<p style="margin:10px 0 0">هنوز تانلی نیست. یک تانل بسازید تا مسیر ترافیک اینجا دیده شود.</p></div></div>${flowFoot()}`;
-    const rowH = 58, H = Math.max(290, ts.length * rowH + 24), top = (H - ts.length * rowH) / 2;
+    if (!rows.length) return html`${head}<div class="flow-empty"><div>${I.tunnel(34)}<p style="margin:10px 0 0">هنوز تانلی نیست. یک تانل بسازید تا مسیر ترافیک اینجا دیده شود.</p></div></div>${flowFoot()}`;
+    const rowH = 58, H = Math.max(290, rows.length * rowH + 24), top = (H - rows.length * rowH) / 2;
     // Of the stage's 1000: the source box ends at src and the list starts
     // at out, or nearer its edge when CSS caps its width. The ribbons' own
     // box spans the gap between them (CSS), and they run across all of it.
     const src = narrow() ? 90 : 240, out = narrow() ? 400 : 560, sx = 0, ex = 1000;
     const rtl = document.documentElement.dir !== "ltr", X = (x) => (rtl ? 1000 - x : x);
-    const rates = ts.map((t) => { const r = rate(t.name); return r.rx + r.tx; });
+    const rates = rows.map((x) => x.rate);
     // The ribbons fill the total's box edge to edge, at every rate: the box
     // is as tall as the bundle, and the widths are scaled to fit it.
-    const n = ts.length, gap = 2;
+    const n = rows.length, gap = 2;
     const box = Math.round(Math.max(54, Math.min(n * 28, Math.max(130, H * 0.3))));
     const room = box - gap * (n - 1);
     const raw0 = rates.map((r) => (sum > 1500 ? Math.max(5, (r / sum) * room) : room / n));
     const k = room / raw0.reduce((s, w) => s + w, 0), widths = raw0.map((w) => w * k);
     let a = H / 2 - box / 2;
     const defs = [], paths = [];
-    ts.forEach((t, i) => {
+    rows.forEach((x, i) => {
+      const t = x.t;
       const w = widths[i], y = top + rowH * (i + 0.5), ew = Math.max(3, w * 0.6);
       const a0 = a, a1 = a + w; a += w + gap;
       const b0 = y - ew / 2, b1 = y + ew / 2, dx = (ex - sx) * 0.55;
-      const hot = rates[i] > 1500 && !(t.limits && t.limits.disabled);
+      const hot = rates[i] > 1500 && !(t && t.limits && t.limits.disabled);
       const d = `M${X(sx)} ${a0.toFixed(1)} C${X(sx + dx)} ${a0.toFixed(1)} ${X(ex - dx)} ${b0.toFixed(1)} ${X(ex)} ${b0.toFixed(1)} L${X(ex)} ${b1.toFixed(1)} C${X(ex - dx)} ${b1.toFixed(1)} ${X(sx + dx)} ${a1.toFixed(1)} ${X(sx)} ${a1.toFixed(1)}Z`;
       const g = `rg${i}`;
       defs.push(`<linearGradient id="${g}" gradientUnits="userSpaceOnUse" x1="${X(sx)}" x2="${X(ex)}" y1="0" y2="0">${hot
@@ -906,11 +929,17 @@
       }
     });
     const [v, u] = splitRate(sum);
-    const outs = ts.map((t, i) => {
-      const r = rate(t.name), off = t.limits && t.limits.disabled, hot = rates[i] > 1500 && !off, st = tunHealth(t);
+    const outs = rows.map((x, i) => {
+      if (!x.t) {
+        const hot = rates[i] > 1500, [rv, ru] = splitRate(x.rate), d = x.dest;
+        return html`<div class="out ${hot ? "hot" : "cold"}" style="top:${(top + rowH * (i + 0.5)).toFixed(1)}px" role="button" tabindex="0" data-act="arc" data-type="dest" data-key="${d.key}" aria-label="${d.name}">
+          <div class="lbl"><small><i class="dot ${x.st}"></i> ${x.p && x.p.country ? flag(x.p.country) : ""} <bdi>${d.name}</bdi> · ${x.n} تانل${x.smartTxt ? html`<span class="pr"> · ${x.smartTxt}</span>` : ""}</small><b>${html`${rv}<u>${ru}</u>`}</b></div>
+        </div>`;
+      }
+      const t = x.t, r = rate(t.name), off = t.limits && t.limits.disabled, hot = rates[i] > 1500 && !off, st = tunHealth(t);
       const [rv, ru] = splitRate(r.rx + r.tx);
       return html`<div class="out ${hot ? "hot" : "cold"}" style="top:${(top + rowH * (i + 0.5)).toFixed(1)}px" role="button" tabindex="0" data-act="arc" data-type="tunnel" data-key="${t.name}" aria-label="${tname(t)}">
-        <div class="lbl"><small><i class="dot ${off ? "off" : st}"></i> <bdi>${tname(t)}</bdi> · ${kindTitle(t)}${t.peer ? html`<span class="pr"> · ${pname(t.peer)}</span>` : ""}</small><b>${off ? "خاموش" : html`${rv}<u>${ru}</u>`}</b></div>
+        <div class="lbl"><small><i class="dot ${off ? "off" : st}"></i> <bdi>${tname(t)}</bdi> · ${kindTitle(t)}${t.peer ? html`<span class="pr"> · ${peer(t.peer) && peer(t.peer).country ? flag(peer(t.peer).country) : ""} ${pname(t.peer)}</span>` : ""}</small><b>${off ? "خاموش" : html`${rv}<u>${ru}</u>`}</b></div>
         <button class="pill ${off ? "" : "on"}" data-act="power-ask" data-name="${t.name}" ${t.managed ? "disabled" : ""} aria-pressed="${!off}" title="${t.managed ? "این تانل را سرور اصلی مدیریت می‌کند" : off ? "روشن کردن تانل" : "خاموش کردن تانل"}" aria-label="${off ? "روشن کردن" : "خاموش کردن"} ${tname(t)}"></button>
       </div>`;
     });
