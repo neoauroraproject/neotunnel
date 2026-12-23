@@ -345,6 +345,11 @@ func addMember(s *config.State, g *config.Smart, p config.Peer, test, mode strin
 		// 6to4 on UDP: SIT wrapped in FOU, on a port of its own.
 		treq.Port = FreePort(s, config.KindWireGuard, p.Name)
 	}
+	if test == "wireguard" {
+		// Not WireGuard's own port, the first one networks block: the test
+		// that chose it ran on a high port too, and must hold for this one.
+		treq.Port = smartPort(s, p.Name)
+	}
 	treq.Settings.normalize()
 	name, defs, err := PlanTunnel(s, treq)
 	if err != nil {
@@ -362,6 +367,23 @@ func addMember(s *config.State, g *config.Smart, p config.Peer, test, mode strin
 	}
 	g.Made[name] = test
 	return name, nil
+}
+
+// smartPort is a random free UDP port at both ends (0 = let the tunnel take
+// its kind's default).
+func smartPort(s *config.State, peer string) uint16 {
+	to := config.Tunnel{Sides: [2]config.Side{{Node: s.Self}, {Node: peer}}}
+	taken := takenPorts(s, peer)
+	for range 50 {
+		p, err := RandomPort(s, "udp")
+		if err != nil {
+			return 0
+		}
+		if !s.PeerTakes(to, p, false) && !config.Taken(taken, to, config.PortKey("udp", p)) {
+			return p
+		}
+	}
+	return 0
 }
 
 // testModes maps the tests between this server and p to the modes that

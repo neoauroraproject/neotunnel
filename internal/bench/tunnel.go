@@ -3,6 +3,7 @@ package bench
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
@@ -50,4 +51,25 @@ func TestTunnel(ctx context.Context, id *identity.Identity, st *config.State, na
 	var err error
 	res.Latency, res.Up, res.Down, err = r.measureTunnel(ctx, t.Name, tg)
 	return res, err
+}
+
+// trafficWait is how long a new tunnel gets to come up on both servers.
+const trafficWait = 40 * time.Second
+
+// Traffic tries a tunnel just made with real data, a few seconds each way:
+// pings alone don't show a path that cuts a flow once it carries traffic.
+// A tunnel that doesn't answer yet is waited for.
+func Traffic(ctx context.Context, id *identity.Identity, st *config.State, name string) (Result, error) {
+	o := Options{Pings: 10, Interval: 50 * time.Millisecond, Duration: 4 * time.Second, Streams: 4}
+	for end := time.Now().Add(trafficWait); ; {
+		res, err := TestTunnel(ctx, id, st, name, o, func(string) {})
+		if err == nil || res.Latency.Received > 0 || time.Now().After(end) || ctx.Err() != nil {
+			return res, err
+		}
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }

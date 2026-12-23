@@ -263,6 +263,11 @@ sampling:
 	}
 	t.Stop()
 	<-finished
+	if dir == Download || m.exact || m.written {
+		if after, ok := stalled(samples, d); ok {
+			return 0, &StallError{After: after, Bytes: samples[len(samples)-1].n}
+		}
+	}
 	if total == 0 {
 		if first == nil {
 			first = fmt.Errorf("no data transferred")
@@ -277,6 +282,34 @@ sampling:
 		report(rate)
 	}
 	return rate, nil
+}
+
+// StallError is a run whose data stood still before its end: something on
+// the way lets a tunnel's pings through but cuts its traffic off.
+type StallError struct {
+	After time.Duration // when the last data moved
+	Bytes int64         // what had moved by then
+}
+
+func (e *StallError) Error() string {
+	return fmt.Sprintf("traffic stops: pings pass, but data stood still after %.1f s (%d kB moved)", e.After.Seconds(), e.Bytes/1000)
+}
+
+// stalled reports whether nothing moved in the last part of a run of length
+// d (half of it, at most 3 s), and when the last data did.
+func stalled(s []sample, d time.Duration) (time.Duration, bool) {
+	if d < 2*time.Second || len(s) < 2 {
+		return 0, false
+	}
+	last := s[len(s)-1]
+	i := len(s) - 1
+	for i > 0 && s[i-1].n == last.n {
+		i--
+	}
+	if last.at.Sub(s[i].at) < min(3*time.Second, d/2) {
+		return 0, false
+	}
+	return s[i].at.Sub(s[0].at), true
 }
 
 // Warmup is the start of a run of length d that its result leaves out.

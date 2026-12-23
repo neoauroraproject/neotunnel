@@ -6,9 +6,9 @@ import (
 )
 
 func TestRxWatchBusy(t *testing.T) {
-	var rx uint64
+	var rx, tx uint64
 	w := newRxWatch()
-	w.read = func(string) (uint64, bool) { return rx, true }
+	w.read = func(string) (uint64, uint64, bool) { return rx, tx, true }
 	t0 := time.Unix(1000, 0)
 	if w.busy("nt-a", t0) {
 		t.Fatal("busy on the first look")
@@ -40,5 +40,35 @@ func TestRxWatchBusy(t *testing.T) {
 	rx += 1e9
 	if w.busy("nt-a", t1.Add(5*time.Minute)) {
 		t.Fatal("busy from a stale mark")
+	}
+}
+
+func TestCrowded(t *testing.T) {
+	busy := round{name: "active", path: "de", sent: 5, got: 3, rx: true}
+	fine := round{name: "active", path: "de", sent: 5, got: 5, rx: true}
+	for _, c := range []struct {
+		what string
+		r, o round
+		want bool
+	}{
+		{"loses probes beside a busy tunnel that does too", round{name: "wg", path: "de", sent: 5, got: 2}, busy, true},
+		{"loses probes, the busy one doesn't: throttled", round{name: "wg", path: "de", sent: 5, got: 2}, fine, false},
+		{"nothing comes back, nor for a busy one", round{name: "wg", path: "de", sent: 5}, busy, true},
+		{"nothing comes back, a busy one is fine: blocked", round{name: "wg", path: "de", sent: 5}, fine, false},
+		{"another server", round{name: "wg", path: "nl", sent: 5, got: 2}, busy, false},
+		{"busy itself", round{name: "wg", path: "de", sent: 5, got: 2, tx: true}, fine, true},
+		{"idle server", round{name: "wg", path: "de", sent: 5, got: 2}, round{name: "active", path: "de", sent: 5, got: 2}, false},
+	} {
+		if got := crowded(c.r, []round{c.r, c.o}); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
+	}
+}
+
+func TestRestartGapGrows(t *testing.T) {
+	for n, want := range map[int]time.Duration{0: restartGap, 1: restartGap, 2: 2 * restartGap, 4: 8 * restartGap, 40: restartGapMax} {
+		if got := gapAfter(n); got != want {
+			t.Errorf("after %d restarts: %v, want %v", n, got, want)
+		}
 	}
 }

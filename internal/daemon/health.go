@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,7 +98,8 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 	rec := newRecovery()
 	auto := newAutoCrypt()
 	rx := newRxWatch()
-	classes := map[string]string{} // last logged health class, by tunnel
+	classes := map[string]string{}  // last logged health class, by tunnel
+	heard := map[string]time.Time{} // when a tunnel's probes last came back
 	t := time.NewTicker(healthEvery)
 	defer t.Stop()
 	for {
@@ -106,6 +108,8 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 			ts, _ := st.Effective()
 			keep := map[string]bool{}
 			var wg sync.WaitGroup
+			var rmu sync.Mutex
+			var rounds []round
 			for _, tn := range ts {
 				if tn.IsStream() {
 					// No inner address: the round goes over a session.
@@ -128,13 +132,32 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 					continue
 				}
 				wg.Add(1)
-				go func(name, addr string) {
+				go func(name, addr, path string) {
 					defer wg.Done()
-					sent, got, rtt := pingRound(ctx, addr)
-					tr.RecordRoundBusy(name, sent, got, rtt, rx.busy(engine.Ifname(name), time.Now()))
-				}(tn.Name, far)
+					r := round{name: name, path: path}
+					r.sent, r.got, r.rtt = pingRound(ctx, addr)
+					r.rx, r.tx = rx.load(engine.Ifname(name), time.Now())
+					rmu.Lock()
+					rounds = append(rounds, r)
+					rmu.Unlock()
+				}(tn.Name, far, bottomFar(st, ts, tn))
 			}
 			wg.Wait()
+			now := time.Now()
+			for _, r := range rounds {
+				full := crowded(r, rounds)
+				if r.got > 0 {
+					heard[r.name] = now
+				} else if full && !r.rx && now.Sub(heard[r.name]) < fullFor {
+					continue // on a full path a whole round can get lost
+				}
+				tr.RecordRoundBusy(r.name, r.sent, r.got, r.rtt, r.rx || full && r.got > 0)
+			}
+			for n := range heard {
+				if !keep[n] {
+					delete(heard, n)
+				}
+			}
 			tr.Forget(keep)
 			devs := map[string]bool{}
 			for n := range keep {
@@ -159,6 +182,57 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 		case <-t.C:
 		}
 	}
+}
+
+// fullFor is how long a tunnel on a full path may answer nothing at all
+// before that counts against it: a blocked one never answers.
+const fullFor = time.Minute
+
+// round is one round of probes of a tunnel.
+type round struct {
+	name, path string // path: the public address it runs to
+	sent, got  int
+	rtt        time.Duration
+	rx, tx     bool // it carried real traffic meanwhile
+}
+
+// crowded reports whether the probes r lost say little about its tunnel:
+// the path to that server is full of users' traffic, its own or that of
+// another tunnel there which loses probes just the same. (Every tunnel to a server shares its path: restarting the reserves
+// because the active one is busy only made it worse.) A tunnel that loses
+// them while a busy one beside it doesn't is throttled, and counts.
+func crowded(r round, all []round) bool {
+	if r.got >= r.sent {
+		return false
+	}
+	if r.rx || r.tx {
+		return true
+	}
+	for _, o := range all {
+		if o.name != r.name && o.path == r.path && o.path != "" && (o.rx || o.tx) && o.got < o.sent {
+			return true
+		}
+	}
+	return false
+}
+
+// bottomFar is the public address of the server a tunnel goes to: its own
+// far end, or that of the tunnel at the bottom of its stack.
+func bottomFar(st *config.State, ts []config.Tunnel, t config.Tunnel) string {
+	for range 8 {
+		if t.Over == "" {
+			break
+		}
+		i := slices.IndexFunc(ts, func(x config.Tunnel) bool { return x.Name == t.Over })
+		if i < 0 {
+			return ""
+		}
+		t = ts[i]
+	}
+	if st.IsSelf(t.Sides[1].Node) {
+		return t.Sides[0].Endpoint
+	}
+	return t.Sides[1].Endpoint
 }
 
 // failoverStep moves this node's forwards between their primary and backup

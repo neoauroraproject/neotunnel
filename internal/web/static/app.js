@@ -149,7 +149,7 @@
     if (s < 86400) return `${Math.floor(s / 3600)} ساعت پیش`;
     return `${Math.floor(s / 86400)} روز پیش`;
   };
-  const ms = (v) => (v || v === 0 ? `${v.toFixed(v < 10 ? 1 : 0)} ms` : "-");
+  const ms = (v) => (v || v === 0 ? `\u2066${v.toFixed(v < 10 ? 1 : 0)} ms\u2069` : "-"); // isolated: "ms 41" inside Persian otherwise
   const greeting = () => {
     const h = new Date().getHours();
     return h < 5 ? "شب بخیر" : h < 12 ? "صبح بخیر" : h < 16 ? "ظهر بخیر" : h < 20 ? "عصر بخیر" : "شب بخیر";
@@ -529,6 +529,7 @@
     switch (kind) {
       case "rx": return fmtRate(r.rx);
       case "tx": return fmtRate(r.tx);
+      case "srx": case "stx": { const g = smartOf(name); return g ? fmtRate(smartRate(g)[kind.slice(1)]) : "-"; }
       case "today": return t ? fmtBytes(t.today.rx + t.today.tx) : "-";
       case "total-rate": { const x = total(); return fmtRate(x.rx + x.tx); }
       case "total-num": { const x = total(); return splitRate(x.rx + x.tx)[0]; }
@@ -802,7 +803,7 @@
   function pageHead() {
     const add = html`<button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button>`;
     switch (S.route) {
-      case "tunnels": return ["تانل‌ها", "روی هر تانل بزنید تا جزئیات، رویدادها و تنظیمات پیشرفته باز شود", html`<div class="seg" role="radiogroup" aria-label="بازه‌ی نمودار پینگ">${PRANGES.map(([k, l]) => html`<button type="button" role="radio" aria-checked="${S.tpr === k}" class="${S.tpr === k ? "on" : ""}" data-act="tpr" data-range="${k}">${l}</button>`)}</div>${add}`];
+      case "tunnels": return ["تانل‌ها", "روی هر تانل بزنید تا جزئیات، رویدادها و تنظیمات پیشرفته باز شود", html`<div class="seg tpr-seg" role="radiogroup" aria-label="بازه‌ی نمودار پینگ">${PRANGES.map(([k, l]) => html`<button type="button" role="radio" aria-checked="${S.tpr === k}" class="${S.tpr === k ? "on" : ""}" data-act="tpr" data-range="${k}">${l}</button>`)}</div>${add}`];
       case "servers": return ["سرورها", "سرورهای مقصد که از همین پنل مدیریت می‌شوند", html`<button class="btn" data-act="sync-all">${I.sync(16)} همگام‌سازی همه</button><button class="btn primary" data-act="add-server">${I.plus(16)} افزودن سرور</button>`];
       case "ports": return ["پورت‌ها", "پورت‌های این سرور و اینکه کاربر از کدام تانل به کجا می‌رسد", html`<button class="btn primary" data-act="add-forward">${I.plus(16)} فوروارد جدید</button>`];
       case "stats": return ["آمار", "ترافیک، پینگ، پردازنده و حافظه در بازه‌های مختلف. هر نقطه میانگین همان بازه است و خط نازک بالای آن، اوج آن.", ""];
@@ -882,8 +883,14 @@
       // the tunnels outside them (a silent reserve is no problem).
       const judged = ts.filter((t) => { const g = member.get(t.name); return !g || g.active === t.name; });
       const st = judged.map(tunHealth).reduce((a, b) => (order[b] > order[a] ? b : a), "ok");
+      const a0 = gs.length === 1 && ts.every((t) => member.get(t.name) === gs[0]) && tunnel(gs[0].active);
+      // The protocols that carry it: a smart tunnel's active one, else the
+      // busiest first.
+      const smartKind = gs.length && tunnel(gs[0].active) ? kindTitle(tunnel(gs[0].active)) : "";
+      const kinds = [...new Set(judged.slice().sort((a, b) => { const x = rate(a.name), y = rate(b.name); return y.rx + y.tx - x.rx - x.tx; }).map(kindTitle))];
+      const proto = a0 ? kindTitle(a0) : smartKind ? smartKind + (kinds.length > 1 ? ` +${kinds.length - 1}` : "") : kinds.slice(0, 2).join(" + ") + (kinds.length > 2 ? ` +${kinds.length - 2}` : "");
       const p = peer(d.key), smartTxt = gs.map((g) => { const a = tunnel(g.active); return `هوشمند ${g.label || g.name}${a ? ": " + kindTitle(a) : ""}`; }).join("، ");
-      return { dest: d, p, rate: r, st, n: ts.length, smartTxt };
+      return { dest: d, p, rate: r, st, n: ts.length, smartTxt, proto, smart: gs.length > 0 };
     });
   }
 
@@ -892,14 +899,14 @@
   // some.
   function flowCard() {
     const rows = flowRows(), tr = total(), sum = tr.rx + tr.tx;
-    const head = html`<div class="flow-head"><div><h2 class="flow-title">Traffic<br>flow</h2><div class="sub">ترافیک لحظه‌ای تانل‌ها، دانلود و آپلود با هم</div><div class="flow-total"><b class="ltr">${fmtRate(sum)}</b> مجموع لحظه‌ای</div></div>
+    const head = html`<div class="flow-head"><div><h2 class="flow-title">Traffic <br>flow</h2><div class="sub">ترافیک لحظه‌ای تانل‌ها، دانلود و آپلود با هم</div><div class="flow-total"><b class="ltr">${fmtRate(sum)}</b> مجموع لحظه‌ای</div></div>
       <button class="btn sm" data-act="wizard">${I.plus(14)} تانل جدید</button></div>`;
     if (!rows.length) return html`${head}<div class="flow-empty"><div>${I.tunnel(34)}<p style="margin:10px 0 0">هنوز تانلی نیست. یک تانل بسازید تا مسیر ترافیک اینجا دیده شود.</p></div></div>${flowFoot()}`;
     const rowH = 58, H = Math.max(290, rows.length * rowH + 24), top = (H - rows.length * rowH) / 2;
     // Of the stage's 1000: the source box ends at src and the list starts
     // at out, or nearer its edge when CSS caps its width. The ribbons' own
     // box spans the gap between them (CSS), and they run across all of it.
-    const src = narrow() ? 90 : 240, out = narrow() ? 400 : 560, sx = 0, ex = 1000;
+    const src = narrow() ? 90 : 240, out = narrow() ? 330 : 560, sx = 0, ex = 1000;
     const rtl = document.documentElement.dir !== "ltr", X = (x) => (rtl ? 1000 - x : x);
     const rates = rows.map((x) => x.rate);
     // The ribbons fill the total's box edge to edge, at every rate: the box
@@ -933,13 +940,13 @@
       if (!x.t) {
         const hot = rates[i] > 1500, [rv, ru] = splitRate(x.rate), d = x.dest;
         return html`<div class="out ${hot ? "hot" : "cold"}" style="top:${(top + rowH * (i + 0.5)).toFixed(1)}px" role="button" tabindex="0" data-act="arc" data-type="dest" data-key="${d.key}" aria-label="${d.name}">
-          <div class="lbl"><small><i class="dot ${x.st}"></i> ${x.p && x.p.country ? flag(x.p.country) : ""} <bdi>${d.name}</bdi> · ${x.n} تانل${x.smartTxt ? html`<span class="pr"> · ${x.smartTxt}</span>` : ""}</small><b>${html`${rv}<u>${ru}</u>`}</b></div>
+          <div class="lbl" title="${x.smartTxt}"><span class="o-name"><i class="dot ${x.st}"></i>${flag(x.p && x.p.country)}<bdi>${d.name}</bdi></span><small>${x.smart ? I.bolt(12) : ""}<bdi>${x.proto}</bdi></small></div><b class="o-rate">${rv}<u>${ru}</u></b>
         </div>`;
       }
       const t = x.t, r = rate(t.name), off = t.limits && t.limits.disabled, hot = rates[i] > 1500 && !off, st = tunHealth(t);
       const [rv, ru] = splitRate(r.rx + r.tx);
       return html`<div class="out ${hot ? "hot" : "cold"}" style="top:${(top + rowH * (i + 0.5)).toFixed(1)}px" role="button" tabindex="0" data-act="arc" data-type="tunnel" data-key="${t.name}" aria-label="${tname(t)}">
-        <div class="lbl"><small><i class="dot ${off ? "off" : st}"></i> <bdi>${tname(t)}</bdi> · ${kindTitle(t)}${t.peer ? html`<span class="pr"> · ${peer(t.peer) && peer(t.peer).country ? flag(peer(t.peer).country) : ""} ${pname(t.peer)}</span>` : ""}</small><b>${off ? "خاموش" : html`${rv}<u>${ru}</u>`}</b></div>
+        <div class="lbl" title="${tname(t)}"><span class="o-name"><i class="dot ${off ? "off" : st}"></i>${flag((peer(t.peer) || {}).country)}<bdi>${pname(t.peer) || tname(t)}</bdi></span><small>${kindTitle(t)}</small></div><b class="o-rate">${off ? "خاموش" : html`${rv}<u>${ru}</u>`}</b>
         <button class="pill ${off ? "" : "on"}" data-act="power-ask" data-name="${t.name}" ${t.managed ? "disabled" : ""} aria-pressed="${!off}" title="${t.managed ? "این تانل را سرور اصلی مدیریت می‌کند" : off ? "روشن کردن تانل" : "خاموش کردن تانل"}" aria-label="${off ? "روشن کردن" : "خاموش کردن"} ${tname(t)}"></button>
       </div>`;
     });
@@ -1004,10 +1011,10 @@
       </div>`;
   }
 
-  // Night, rain, a lightning bolt and the server, its edges lit while
+  // Dusk, rain, a lightning bolt and the server, its edges lit while
   // traffic moves. Drawn, not photographed, so it follows the data.
   function nodeScene(hot) {
-    const led = hot ? "var(--accent)" : "#5a5a60", glow = hot ? 0.75 : 0.18;
+    const led = hot ? "var(--accent)" : "#8a93a3", glow = hot ? 0.75 : 0.18;
     let rain = "";
     for (let i = 0; i < 46; i++) {
       const x = (i * 53) % 420 - 10, y = (i * 97) % 300, l = 14 + (i % 4) * 6;
@@ -1015,12 +1022,12 @@
     }
     return `<svg class="node-scene" viewBox="0 0 400 470" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
-        <linearGradient id="sky" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2b2b31"/><stop offset=".55" stop-color="#1b1b1f"/><stop offset="1" stop-color="#101012"/></linearGradient>
-        <radialGradient id="cloud" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#4a4a52" stop-opacity=".9"/><stop offset="1" stop-color="#4a4a52" stop-opacity="0"/></radialGradient>
+        <linearGradient id="sky" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#566072"/><stop offset=".55" stop-color="#3e4654"/><stop offset="1" stop-color="#2f3540"/></linearGradient>
+        <radialGradient id="cloud" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#77829a" stop-opacity=".9"/><stop offset="1" stop-color="#77829a" stop-opacity="0"/></radialGradient>
         <radialGradient id="floor" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="${led}" stop-opacity="${glow * 0.55}"/><stop offset="1" stop-color="${led}" stop-opacity="0"/></radialGradient>
-        <linearGradient id="front" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4a4a51"/><stop offset="1" stop-color="#242428"/></linearGradient>
-        <linearGradient id="side" x1="0" x2="1"><stop offset="0" stop-color="#2a2a2e"/><stop offset="1" stop-color="#18181b"/></linearGradient>
-        <linearGradient id="topf" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#5c5c63"/><stop offset="1" stop-color="#3c3c42"/></linearGradient>
+        <linearGradient id="front" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6d7687"/><stop offset="1" stop-color="#434b59"/></linearGradient>
+        <linearGradient id="side" x1="0" x2="1"><stop offset="0" stop-color="#4c5463"/><stop offset="1" stop-color="#353c48"/></linearGradient>
+        <linearGradient id="topf" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8c95a6"/><stop offset="1" stop-color="#646d7d"/></linearGradient>
         <filter id="blur8" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="8"/></filter>
         <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
       </defs>
@@ -1028,21 +1035,21 @@
       <ellipse cx="80" cy="150" rx="150" ry="60" fill="url(#cloud)"/><ellipse cx="320" cy="120" rx="170" ry="70" fill="url(#cloud)"/><ellipse cx="220" cy="200" rx="140" ry="40" fill="url(#cloud)" opacity=".6"/>
       <polyline points="318,96 300,140 316,142 292,196 306,198 286,250" fill="none" stroke="#ffe3d4" stroke-width="1.6" stroke-linejoin="round" filter="url(#glow)" opacity=".55"/>
       <g stroke="#c8c8d0" stroke-opacity=".13" stroke-width="1">${rain}</g>
-      <rect y="330" width="400" height="140" fill="#0d0d0f"/>
-      <ellipse cx="200" cy="332" rx="260" ry="16" fill="#1d1d21"/>
+      <rect y="330" width="400" height="140" fill="#2a2f38"/>
+      <ellipse cx="200" cy="332" rx="260" ry="16" fill="#3a414d"/>
       <ellipse cx="205" cy="372" rx="150" ry="26" fill="url(#floor)"/>
       <g transform="translate(118 228)">
         <path d="M14 0 H148 L176 -18 H42 Z" fill="url(#topf)"/>
         <path d="M148 0 L176 -18 V96 L148 118 Z" fill="url(#side)"/>
         <rect x="0" y="0" width="150" height="118" rx="10" fill="url(#front)"/>
-        <rect x="12" y="14" width="126" height="22" rx="4" fill="#161619"/>
+        <rect x="12" y="14" width="126" height="22" rx="4" fill="#252a32"/>
         <rect x="18" y="21" width="${hot ? 64 : 30}" height="8" rx="2" fill="${led}" opacity=".85" filter="url(#glow)"/>
-        <g stroke="#1a1a1d" stroke-width="2" stroke-linecap="round"><line x1="16" y1="52" x2="96" y2="52"/><line x1="16" y1="62" x2="96" y2="62"/><line x1="16" y1="72" x2="96" y2="72"/><line x1="16" y1="82" x2="96" y2="82"/></g>
-        <circle cx="122" cy="68" r="13" fill="#1a1a1d"/><circle cx="122" cy="68" r="5" fill="${led}" filter="url(#glow)"/>
+        <g stroke="#2c323c" stroke-width="2" stroke-linecap="round"><line x1="16" y1="52" x2="96" y2="52"/><line x1="16" y1="62" x2="96" y2="62"/><line x1="16" y1="72" x2="96" y2="72"/><line x1="16" y1="82" x2="96" y2="82"/></g>
+        <circle cx="122" cy="68" r="13" fill="#2c323c"/><circle cx="122" cy="68" r="5" fill="${led}" filter="url(#glow)"/>
         <path d="M3 108 V12 Q3 3 12 3" fill="none" stroke="${led}" stroke-width="2" filter="url(#glow)" stroke-linecap="round"/>
         <path d="M148 4 L174 -14" fill="none" stroke="${led}" stroke-width="1.6" filter="url(#glow)" stroke-linecap="round"/>
         <line x1="10" y1="116" x2="140" y2="116" stroke="${led}" stroke-width="1.6" filter="url(#glow)" stroke-linecap="round"/>
-        <rect x="14" y="118" width="22" height="9" rx="3" fill="#0f0f11"/><rect x="114" y="118" width="22" height="9" rx="3" fill="#0f0f11"/>
+        <rect x="14" y="118" width="22" height="9" rx="3" fill="#20242b"/><rect x="114" y="118" width="22" height="9" rx="3" fill="#20242b"/>
       </g>
     </svg>`;
   }
@@ -1089,7 +1096,8 @@
         <circle cx="100" cy="128" r="3" fill="#fff"/><line x1="97" y1="130" x2="62" y2="150" stroke="#fff" stroke-opacity=".6"/>
         <text x="14" y="164" direction="ltr">↑ ${esc(fmtRate(r.tx))}</text><text class="cap" x="14" y="178" direction="ltr">ارسال</text>
       </svg>`)}
-      <div class="nic-body"><div><span>کارت شبکه</span><b>${nic}</b>${nicPort(ov.node)}</div><div class="today"><span>امروز</span><b>${fmtBytes(today)}</b></div></div>`;
+      <div class="nic-body"><div><span>کارت شبکه</span><b>${nic}</b>${nicPort(ov.node)}</div><div class="today"><span>امروز</span><b>${fmtBytes(today)}</b></div></div>
+      <div class="nic-rates m-only"><div><span>دریافت</span><b>${fmtRate(r.rx)}</b></div><div><span>ارسال</span><b>${fmtRate(r.tx)}</b></div></div>`;
   }
   // The port the card is plugged into: 1 Gbit/s, 10 Gbit/s; a virtual card
   // usually doesn't say.
@@ -1127,7 +1135,7 @@
         <text class="die-k" x="150" y="120" text-anchor="middle">PING</text>
         <text class="die-l" x="150" y="134" text-anchor="middle">AVG · MS</text>
       </svg>`)}
-      <div class="ping-body">${lo == null ? html`<span>پینگی ثبت نشده</span>` : html`<span>کمترین <b>${ms(lo)}</b></span><span>بیشترین <b>${ms(hi)}</b></span>`}
+      <div class="ping-body"><span class="ping-avg m-only">میانگین پینگ <b>${avg == null ? "—" : ms(avg)}</b></span>${lo == null ? html`<span>پینگی ثبت نشده</span>` : html`<span>کمترین <b>${ms(lo)}</b></span><span>بیشترین <b>${ms(hi)}</b></span>`}
         <a class="btn sm" href="#/stats">${I.chart(14)} نمودار</a></div>
       ${trend ? html`<div class="ping-trend">${trend}<span>میانگین پینگ، یک ساعت گذشته</span></div>` : ""}`;
   }
@@ -1509,50 +1517,75 @@
     : ro.role === "down" ? html`<span class="role down" title="انتخاب اول بود ولی مشکل داشت؛ ترافیک روی پشتیبان است تا بهبود پیدا کند">در حال بازیابی</span>`
     : html`<span class="role bk" title="تانل پشتیبان فوروارد: اگر تانل فعال قطع شود، پورت‌ها به این می‌روند (رزروهای تانل هوشمند جدا و خودکارند)">پشتیبان ${ro.i}</span>`;
   function chainStrip(c) {
-    const t = tunnel(c.active), ports = c.fs.map((f) => (f.proto || "").toUpperCase() + " " + f.ports);
+    const t = tunnel(c.active), ports = c.fs.map((f) => f.ports);
     const bps = c.fs.reduce((a, f) => { const r = prate(f); return a + r.rx + r.tx; }, 0);
     const st = t ? tunHealth(t) : "bad", rest = c.chain.filter((n) => n !== c.active);
     const moved = c.active !== c.chain[0];
-    const node = (n, cls, sub) => { const x = tunnel(n); return html`<button class="tc-node ${cls}" data-act="toggle-tunnel" data-name="${n}"><b>${x ? tname(x) : n}</b><small>${sub}</small></button>`; };
+    const node = (n, cls, sub) => { const x = tunnel(n); return html`<button class="tc-node ${cls}" data-act="open-tunnel" data-name="${n}"><b>${x ? tname(x) : n}</b><small>${sub}</small></button>`; };
     return html`<div class="tchain" data-key="tc-${c.chain.join(">")}">
-      <span class="tc-ports ltr" title="${ports.join("، ")}">${ports.slice(0, 3).join("، ")}${ports.length > 3 ? ` +${ports.length - 3}` : ""}</span>
+      <span class="tc-ports ltr" title="${ports.join("، ")}">${ports.slice(0, 3).join(", ")}${ports.length > 3 ? ` +${ports.length - 3}` : ""}</span>
       <span class="tc-wire live ${st}" data-flow="${c.fs.map(fwdKey).join(",")}" data-fl="${flowLevel(bps)}"><i></i></span>
       ${node(c.active, "active " + st, html`<i class="eq"><b></b><b></b><b></b></i>فعال${t && t.health && t.health.passes ? " · " + ms(t.health.ping_ms) : ""}`)}
       ${rest.map((n) => { const down = moved && n === c.chain[0]; return html`<span class="tc-wire standby"></span>${node(n, down ? "down" : "standby", down ? "در حال بازیابی" : "پشتیبان " + c.chain.indexOf(n))}`; })}
       ${moved && c.since ? html`<span class="tc-note faint small">سوییچ ${ago(c.since)}</span>` : ""}
     </div>`;
   }
-  // A smart tunnel: its ports, the active member carrying them and the
-  // reserves standing by, with the fixed addresses that never change.
-  function smartStrip(g) {
+  // A smart tunnel's traffic is its members' together: which one carries it
+  // changes, the card's figures don't jump.
+  const smartRate = (g) => g.members.reduce((a, n) => { const r = rate(n); return { rx: a.rx + r.rx, tx: a.tx + r.tx }; }, { rx: 0, tx: 0 });
+  const smartToday = (g) => g.members.reduce((a, n) => { const t = tunnel(n); return a + (t ? t.today.rx + t.today.tx : 0); }, 0);
+  const protoText = (f) => (f.proto === "both" ? "TCP + UDP" : (f.proto || "").toUpperCase());
+  // The ports a tunnel carries, as one short line.
+  const portsLine = (fs) => fs.length ? html`<span class="ltr">${fs.slice(0, 3).map((f) => f.ports).join(", ")}${fs.length > 3 ? ` +${fs.length - 3}` : ""}</span>` : html`<span class="faint">ندارد</span>`;
+  // Its ping over the page's range, as its users had it: at each moment that
+  // of the member active then.
+  function smartPings(g, m) {
+    if (!m || !m.series) return null;
+    const sws = (g.switches || []).slice().sort((a, b) => a.at - b.at);
+    const at = (t) => { let n = sws.length ? sws[0].from : g.active; for (const w of sws) if (w.at <= t) n = w.to; return n; };
+    const len = Math.max(0, ...g.members.map((n) => { const s = m.series["p:" + n]; return s && s.a ? s.a.length : 0; }));
+    if (!len) return null;
+    const a = [], pa = [];
+    for (let i = 0; i < len; i++) {
+      const s = m.series["p:" + (i === len - 1 && g.active ? g.active : at(m.start + (i + 0.5) * m.step))];
+      a.push(s && s.a && s.a[i] != null ? s.a[i] : null); pa.push(s && s.pa && s.pa[i] != null ? s.pa[i] : null);
+    }
+    return { name: g.name, act: "smart-open", a, pa };
+  }
+  // A smart tunnel's card: laid out like a tunnel's, in colours of its own,
+  // with the protocol that carries the traffic now as its headline.
+  function smartCard(g, pm) {
     const fs = (S.ov.forwards || []).filter((f) => f.tunnel === g.name);
-    const ports = fs.map((f) => (f.proto || "").toUpperCase() + " " + f.ports);
-    const t = tunnel(g.active), st = t ? tunHealth(t) : "bad", rest = g.members.filter((n) => n !== g.active);
-    const bps = fs.reduce((a, f) => { const r = prate(f); return a + r.rx + r.tx; }, 0);
-    const home = g.home || g.members[0], moved = g.active !== home;
+    const t = tunnel(g.active), rest = g.members.filter((n) => n !== g.active), p = peer(g.peer);
     const stat = (n) => (g.stats || []).find((x) => x.name === n) || {};
     const live = (n) => { const x = stat(n); return x.probed ? (x.answers ? "ok" : "bad") : (tunnel(n) ? tunHealth(tunnel(n)) : "bad"); };
-    const node = (n, cls, sub) => { const x = tunnel(n); return html`<button class="tc-node ${cls}" data-act="smart-open" data-name="${g.name}" title="${x ? kindTitle(x) : n}"><b>${x ? kindTitle(x) : n}</b><small>${sub}</small></button>`; };
-    const ast = g.active ? live(g.active) : "bad", ap = stat(g.active);
+    const title = (n) => { const x = tunnel(n); return x ? kindTitle(x) : n; };
+    const st = g.active && !g.down ? live(g.active) : "bad", ap = stat(g.active), r = smartRate(g);
+    const ping = ap.probed && ap.answers ? ap.ping_ms : t && t.health && t.health.passes ? t.health.ping_ms : null;
     const [sm, why] = (g.suggest || "").split("|");
-    let k = 0;
-    return html`<div class="smart" data-key="sm-${g.name}">
-      <div class="sm-head"><span class="sm-bolt">${I.bolt(15)}</span><b>${g.label || g.name}</b><span class="tag">${smartProfile(g.profile)}</span>
-        <span class="faint small" title="از این آدرس‌ها در X-UI استفاده کنید؛ با عوض شدن تانل فعال عوض نمی‌شوند">IP ثابت <span class="ltr">${g.addr}</span> ⇄ <span class="ltr">${g.far_addr}</span></span>
-        <span class="grow"></span>${g.master ? html`<span class="faint small">از ${g.master}</span>` : ""}
-        <button class="btn sm ghost" data-act="smart-open" data-name="${g.name}" title="عضوها، ترتیب، تاریخچه و تنظیمات">${I.gear(14)} مدیریت</button>
-        ${g.master ? "" : html`<button class="btn sm ghost icon" data-act="smart-rm" data-name="${g.name}" title="حذف تانل هوشمند" aria-label="حذف تانل هوشمند ${g.name}">${I.trash(14)}</button>`}</div>
+    return html`<article class="tcard scard" data-key="sm-${g.name}">
+      <button class="tc-main" data-act="smart-open" data-name="${g.name}" title="عضوها، ترتیب، تاریخچه و تنظیمات">
+        <div class="tc-top"><span class="tc-title">${I.bolt(18)}<b>${g.label || g.name}</b></span><span class="state"><i class="dot ${st}"></i>${g.down ? "قطع" : st === "bad" ? "بی‌پاسخ" : "فعال"}</span></div>
+        <div class="sc-now"><span>پروتکل فعال</span><b>${g.active ? title(g.active) : "بدون عضو"}</b>${g.since && (g.switches || []).length ? html`<small title="${smartWhy(g.switches[g.switches.length - 1])}">از ${ago(g.since)}</small>` : ""}</div>
+        <div class="tc-rates"><div><span>دانلود</span><b class="ltr" data-live="srx:${g.name}">${fmtRate(r.rx)}</b></div><div><span>آپلود</span><b class="ltr" data-live="stx:${g.name}">${fmtRate(r.tx)}</b></div><div><span>امروز</span><b class="ltr">${fmtBytes(smartToday(g))}</b></div></div>
+        <dl class="tc-facts">
+          <dt>سرور</dt><dd>${flag(p && p.country)} <bdi>${p ? plabel(p) : g.peer}</bdi></dd>
+          <dt>پینگ</dt><dd>${ping == null ? "—" : ms(ping)}${ap.loss ? html` <span class="faint">افت ${ap.loss.toFixed(1)}٪</span>` : ""}</dd>
+          <dt title="از این آدرس‌ها در X-UI استفاده کنید؛ با عوض شدن تانل فعال عوض نمی‌شوند">IP ثابت</dt><dd class="ltr">${g.addr} ⇄ ${g.far_addr}</dd>
+          <dt>پورت‌ها</dt><dd>${portsLine(fs)}</dd>
+          <dt>رزرو</dt><dd class="sc-res">${rest.length ? rest.map((n) => html`<span><i class="dot ${live(n)}"></i>${title(n)}</span>`) : html`<span class="faint">ندارد</span>`}</dd>
+        </dl>
+        ${pingTrend(smartPings(g, pm))}
+      </button>
       ${g.down ? html`<div class="note bad sm-note">هیچ عضوی جواب نمی‌دهد (${ago(g.down)})${g.owned ? "؛ پروتکل‌ها و پورت‌های دیگر خودکار امتحان می‌شوند." : "؛ سرور اصلی پروتکل‌های دیگر را امتحان می‌کند."}</div>` : ""}
-      ${sm && g.owned ? html`<div class="note sm-note">پیشنهاد: <b>${tunnel(sm) ? kindTitle(tunnel(sm)) : sm}</b> بهتر کار می‌کند <span class="faint small ltr">(${why})</span>. چون ترتیب را دستی چیده‌اید، خودکار عوض نمی‌شود.
+      ${sm && g.owned ? html`<div class="note sm-note"><span>پیشنهاد: <b>${title(sm)}</b> بهتر کار می‌کند <span class="faint small ltr">(${why})</span>. چون ترتیب را دستی چیده‌اید، خودکار عوض نمی‌شود.</span>
         <button class="btn sm" data-act="smart-suggest" data-name="${g.name}" data-accept="1">اول بگذار</button> <button class="btn sm ghost" data-act="smart-suggest" data-name="${g.name}">نه</button></div>` : ""}
-      <div class="tchain">
-        <span class="tc-ports ltr ${ports.length ? "" : "none"}" title="${ports.join("، ")}">${ports.length ? ports.slice(0, 3).join("، ") + (ports.length > 3 ? ` +${ports.length - 3}` : "") : "بدون پورت"}</span>
-        <span class="tc-wire live ${ast}" data-flow="${fs.map(fwdKey).join(",")}" data-fl="${flowLevel(bps)}"><i></i></span>
-        ${g.active ? node(g.active, "active " + ast, html`<i class="eq"><b></b><b></b><b></b></i>فعال${ap.probed && ap.answers ? " · " + ms(ap.ping_ms) : t && t.health && t.health.passes ? " · " + ms(t.health.ping_ms) : ""}`) : html`<span class="tc-node down"><b>بدون عضو</b></span>`}
-        ${rest.map((n) => { const down = moved && n === home; const xs = live(n); return html`<span class="tc-wire standby"></span>${node(n, down ? "down" : xs === "bad" ? "standby bad" : "standby", down ? "در حال بازیابی" : `رزرو ${++k}${xs === "bad" ? " · قطع" : ""}`)}`; })}
-        ${g.since && (g.switches || []).length ? html`<span class="tc-note faint small" title="${smartWhy(g.switches[g.switches.length - 1])}">سوییچ ${ago(g.since)}</span>` : ""}
-      </div>
-    </div>`;
+      <footer class="tc-foot">
+        <button class="btn sm" data-act="smart-open" data-name="${g.name}">${I.gear(14)} مدیریت</button>
+        <span class="faint small">${smartProfile(g.profile)}${g.master ? `، از ${g.master}` : ""}</span><span class="grow"></span>
+        ${g.master ? "" : html`<button class="btn sm ghost icon" data-act="smart-rm" data-name="${g.name}" title="حذف تانل هوشمند" aria-label="حذف تانل هوشمند ${g.name}">${I.trash(15)}</button>`}
+      </footer>
+    </article>`;
   }
   function tgroups(ts) {
     const order = (S.ov.peers || []).map((p) => p.name), by = new Map();
@@ -1580,12 +1613,12 @@
   const basePortName = (t) => ({ faketcp: "FakeTCP", dns: "DNS" }[t.settings && t.settings.carrier] || (t.kind === "tcp" ? "TCP" : "UDP"));
   function tunnelRow(t, roles) {
     const ro = roles && roles[t.name];
-    const r = rate(t.name), open = S.open === t.name, [st, label] = status(t), h = t.health;
+    const r = rate(t.name), [st, label] = status(t), h = t.health;
     const off = t.limits && t.limits.disabled, busy = S.restarting[t.name];
     const ping = off ? "" : h && h.probes >= 3 ? (h.passes ? ms(h.ping_ms) + (h.loss >= 1 ? ` · ${h.loss.toFixed(0)}٪` : "") : "بدون پاسخ") : "";
     const port = t.stream ? `TCP ${t.stream.ports.join("، ")}` : t.base_port ? `${basePortName(t)} ${t.base_port}` : "";
-    return html`<div class="trow ${open ? "open" : ""} ${off ? "off" : ""}" data-key="tr-${t.name}" data-tq="${(tname(t) + " " + t.name + " " + t.kind).toLowerCase()}">
-      <button class="tr-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
+    return html`<div class="trow ${off ? "off" : ""}" data-key="tr-${t.name}" data-tq="${(tname(t) + " " + t.name + " " + t.kind).toLowerCase()}">
+      <button class="tr-main" data-act="open-tunnel" data-name="${t.name}" aria-haspopup="dialog">
         <i class="dot ${busy ? "busy" : st}" title="${busy ? "در حال ری‌استارت" : label}"></i>
         <span class="tr-name"><b>${tname(t)}</b><span class="faint small">${kindTitle(t)}${port ? " · " + port : ""}</span></span>
         <span class="tr-tags">${roleTag(ro, tunHealth(t))}${t.auto_encrypt || t.encrypt ? html`<span class="tag lock" title="${t.encrypt ? cipherTitle(t.encrypt) : "رمزنگاری خودکار"}">${I.lock(12)}</span>` : ""}${t.obfs ? html`<span class="tag lock" title="مبهم">${I.mask(12)}</span>` : ""}${profileTag(t)}</span>
@@ -1595,9 +1628,15 @@
       <span class="tr-acts"><button class="btn sm ghost icon" data-act="test" data-name="${t.name}" title="تست" aria-label="تست">${I.gauge(14)}</button>${t.managed ? "" : html`<button class="btn sm ghost icon" data-act="tunnel-restart" data-name="${t.name}" ${busy || off ? "disabled" : ""} title="ری‌استارت" aria-label="ری‌استارت">${I.sync(14)}</button>`}</span>
     </div>`;
   }
-  function tunnelDetailPanel(open) {
-    return html`<section class="panel tdetail" data-key="td-${open.name}"><header><h2>${tname(open)}</h2>${open.managed ? "" : renameBtn("tunnel", open.name)}<span class="aside">${kindTitle(open)} به ${pname(open.peer) || open.far_ip}${open.label ? html` · شناسه <span class="ltr">${open.name}</span>` : ""}</span>
-        <button class="btn sm ghost icon" data-act="toggle-tunnel" data-name="${open.name}" style="margin-inline-start:auto" aria-label="بستن">${I.x(16)}</button></header>${tunnelDetail(open)}</section>`;
+  // A tunnel's details, in a window over whatever page asked for them. S.open
+  // names the tunnel; drawModal shows it whenever no other window is up, so
+  // a window opened from here (a port, a confirmation) comes back to it.
+  function tunnelView() {
+    const t = tunnel(S.open);
+    if (!t) return html`${modalHead("تانل")}<div class="body muted">این تانل دیگر وجود ندارد.</div>`;
+    return html`${modalHead(html`<bdi>${tname(t)}</bdi>`, t.managed ? "" : renameBtn("tunnel", t.name))}<div class="body tdetail" data-key="td-${t.name}">
+      <div class="td-sum">${stateEl(t)}<span class="tc-kind">${kindTitle(t)}</span><span>${flag((peer(t.peer) || {}).country)} <bdi>${pname(t.peer) || "دستگاه دیگر"}</bdi></span><span class="ltr faint">${t.far_ip}</span>${t.label ? html`<span class="faint small">شناسه <span class="ltr">${t.name}</span></span>` : ""}</div>
+      ${tunnelDetail(t)}</div>`;
   }
   function viewTunnelGroups(ts) {
     if (S.tview === undefined) S.tview = store("nt.tview") || "rows";
@@ -1607,7 +1646,6 @@
     const bad = ts.filter(tproblem).length, many = ts.length > 4;
     const shown = ts.filter((t) => filter !== "bad" || tproblem(t));
     const pm = metrics(S.tpr, ts.map((t) => "p:" + t.name)), ps = (pm && pm.series) || {};
-    const open = ts.find((t) => t.name === S.open);
     const bar = html`<div class="tbar">
         <div class="seg" role="radiogroup" aria-label="فیلتر"><button type="button" role="radio" aria-checked="${filter === "all"}" class="${filter === "all" ? "on" : ""}" data-act="tfilter" data-value="all">همه <span class="faint">${ts.length}</span></button><button type="button" role="radio" aria-checked="${filter === "bad"}" class="${filter === "bad" ? "on" : ""}" data-act="tfilter" data-value="bad" ${bad ? "" : "disabled"}>مشکل‌دار <span class="faint">${bad}</span></button></div>
         ${many ? html`<input id="t-q" class="input" type="search" placeholder="جستجوی تانل" value="${S.tq || ""}" aria-label="جستجوی تانل" style="max-width:220px">` : ""}
@@ -1620,16 +1658,15 @@
       // it goes to; smart tunnels first.
       const sms = smarts();
       const net = shown.filter((t) => !t.stream), conn = shown.filter((t) => t.stream);
-      const cards = (list) => html`<section class="tgroup tflat"><div class="tcards">${list.map((t) => tunnelCard(t, ps["p:" + t.name]))}</div></section>`;
-      return html`${bar}${sms.length ? html`<div class="tchains tflat-smart">${sms.map(smartStrip)}</div>` : ""}
+      const cards = (list, first) => html`<section class="tgroup tflat"><div class="tcards">${first ? sms.map((g) => smartCard(g, pm)) : ""}${list.map((t) => tunnelCard(t, ps["p:" + t.name]))}</div></section>`;
+      return html`${bar}${sms.length && !net.length ? html`<div class="tcards tflat-smart">${sms.map((g) => smartCard(g, pm))}</div>` : ""}
         ${shown.length ? "" : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}
-        ${conn.length && net.length ? html`<h3 class="tsec">تانل‌های شبکه</h3>` : ""}${net.length ? cards(net) : ""}
-        ${conn.length ? html`<h3 class="tsec">تانل‌های اتصال (مثل FRP)</h3>${cards(conn)}` : ""}
-        ${open ? tunnelDetailPanel(open) : ""}`;
+        ${conn.length && net.length ? html`<h3 class="tsec">تانل‌های شبکه</h3>` : ""}${net.length ? cards(net, true) : ""}
+        ${conn.length ? html`<h3 class="tsec">تانل‌های اتصال (مثل FRP)</h3>${cards(conn)}` : ""}`;
     }
     const roles = troles();
     const groups = tgroups(shown).map(([k, list]) => {
-      const p = k.startsWith("ip:") ? null : peer(k), folded = S.tfold.includes(k) && !(open && list.includes(open));
+      const p = k.startsWith("ip:") ? null : peer(k), folded = S.tfold.includes(k);
       const nbad = list.filter(tproblem).length, ip = p ? p.address : k.slice(3);
       const sms = smarts().filter((g) => g.peer === k), mem = new Set(sms.flatMap((g) => g.members));
       const conn = list.filter((t) => t.stream && !mem.has(t.name)), net = list.filter((t) => !t.stream && !mem.has(t.name));
@@ -1637,58 +1674,55 @@
         ? html`<div class="tcards">${net.concat(conn).map((t) => tunnelCard(t, ps["p:" + t.name]))}</div>`
         : html`<div class="trows">${net.concat(conn).map((t) => tunnelRow(t, roles))}</div>`;
       const chains = tchains(list.map((t) => t.name));
-      return html`<section class="tgroup ${folded ? "folded" : ""} ${open && list.includes(open) ? "wide" : ""}" data-key="tg-${k}">
+      return html`<section class="tgroup ${folded ? "folded" : ""}" data-key="tg-${k}">
         <button class="tg-head" data-act="tfold" data-key="${k}" aria-expanded="${!folded}">
           ${flag(p && p.country)}<b>${p ? plabel(p) : "دستگاه دیگر"}</b><span class="ltr faint small">${ip}</span>
           <span class="tg-sum small">${list.length} تانل · ${nbad ? html`<span class="bad">${nbad} مشکل‌دار</span>` : html`<span class="ok">همه سالم</span>`}</span>
           ${I.chev(16)}
         </button>
-        ${folded || !(chains.length || sms.length) ? "" : html`<div class="tchains">${sms.map(smartStrip)}${chains.slice(0, 4).map(chainStrip)}</div>`}
+        ${folded || !sms.length ? "" : html`<div class="tcards sc-wrap">${sms.map((g) => smartCard(g, pm))}</div>`}
+        ${folded || !chains.length ? "" : html`<div class="tchains">${chains.slice(0, 4).map(chainStrip)}</div>`}
         ${folded ? "" : net.length + conn.length ? body : ""}
         ${folded || !p || !p.paired || !p.smart ? "" : html`<div class="tg-acts"><button class="btn sm" data-act="smart-new" data-peer="${p.name}">${I.bolt(14)} ${sms.length ? "تانل هوشمند دیگر" : "ساخت تانل هوشمند"}</button></div>`}
-        ${open && list.includes(open) ? tunnelDetailPanel(open) : ""}
       </section>`;
     });
-    // Each server (country) a box of its own, side by side; the one whose
-    // tunnel is open takes the whole row for its details.
+    // Each server (country) a box of its own, side by side.
     return html`${bar}${shown.length ? html`<div class="tgroups">${groups}</div>` : html`<div class="panel"><div class="empty">همه‌ی تانل‌ها سالم‌اند.</div></div>`}`;
   }
 
   function viewTunnels() {
     const ts = visible();
     if (ts.length) return viewTunnelGroups(ts);
-    if (!ts.length) return html`<div class="panel"><div class="empty">${I.tunnel(32)}<b>هیچ تانلی وجود ندارد</b>با چند کلیک یک تانل 6to4 بسازید؛ اگر مسیر پروتکل‌ها را می‌بندد، روی پورت UDP یا با NeoObfs اجرایش کنید.<br><button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button></div></div>${smartNewBtn() ? html`<div style="margin-top:12px">${smartNewBtn()}</div>` : ""}`;
-    const open = ts.find((t) => t.name === S.open);
-    const pm = metrics(S.tpr, ts.map((t) => "p:" + t.name)), ps = (pm && pm.series) || {};
-    const net = ts.filter((t) => !t.stream), conn = ts.filter((t) => t.stream);
-    const cards = (list) => html`<div class="tcards">${list.map((t) => tunnelCard(t, ps["p:" + t.name]))}</div>`;
-    return html`${conn.length && net.length ? html`<h3 class="tsec">تانل‌های شبکه</h3>` : ""}${net.length ? cards(net) : ""}
-      ${conn.length ? html`<h3 class="tsec">تانل‌های اتصال (مثل FRP)</h3>${cards(conn)}` : ""}
-      ${open ? html`<section class="panel tdetail" data-key="td-${open.name}"><header><h2>${tname(open)}</h2>${open.managed ? "" : renameBtn("tunnel", open.name)}<span class="aside">${kindTitle(open)} به ${pname(open.peer) || open.far_ip}${open.label ? html` · شناسه <span class="ltr">${open.name}</span>` : ""}</span>
-        <button class="btn sm ghost icon" data-act="toggle-tunnel" data-name="${open.name}" style="margin-inline-start:auto" aria-label="بستن">${I.x(16)}</button></header>${tunnelDetail(open)}</section>` : ""}`;
+    return html`<div class="panel"><div class="empty">${I.tunnel(32)}<b>هیچ تانلی وجود ندارد</b>با چند کلیک یک تانل 6to4 بسازید؛ اگر مسیر پروتکل‌ها را می‌بندد، روی پورت UDP یا با NeoObfs اجرایش کنید.<br><button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button></div></div>${smartNewBtn() ? html`<div style="margin-top:12px">${smartNewBtn()}</div>` : ""}`;
   }
 
   // One tunnel at a glance: state, where it goes, live traffic, health, and
-  // the actions used most; the card opens its details below the grid.
+  // the actions used most; tapping it opens its details in a window.
   function tunnelCard(t, pings) {
-    const r = rate(t.name), open = S.open === t.name, [st, label] = status(t), h = t.health;
+    const r = rate(t.name), [st, label] = status(t), h = t.health;
     const off = t.limits && t.limits.disabled, busy = S.restarting[t.name];
     const ping = off ? "" : h && h.probes >= 3 ? (h.passes ? ms(h.ping_ms) + (h.loss >= 1 ? ` · افت ${h.loss.toFixed(0)}٪` : "") : "بدون پاسخ") : "";
-    return html`<article class="tcard ${open ? "open" : ""} ${off ? "off" : ""}" data-key="tc-${t.name}">
-      <button class="tc-main" data-act="toggle-tunnel" data-name="${t.name}" aria-expanded="${open}">
-        <div class="tc-top"><span class="state"><i class="dot ${busy ? "busy" : st}"></i>${busy ? "در حال ری‌استارت…" : label}</span>${ping ? html`<span class="faint small ltr">${ping}</span>` : ""}</div>
-        <div class="tc-name"><b>${tname(t)}</b><span>${kindTitle(t)}${t.stream ? ` · TCP ${t.stream.ports.join("، ")}` : t.base_port ? ` · ${basePortName(t)} ${t.base_port}` : ""}</span></div>
-        <div class="tc-dest">${t.peer && peer(t.peer) && peer(t.peer).country ? flag(peer(t.peer).country) : I.server(14)} ${pname(t.peer) || "دستگاه دیگر"} <span class="ltr faint">${t.far_ip}</span></div>
-        <div class="tc-rates"><div><span class="faint small">دانلود</span><b class="ltr" data-live="rx:${t.name}">${unitSmall(fmtRate(r.rx))}</b></div><div><span class="faint small">آپلود</span><b class="ltr" data-live="tx:${t.name}">${unitSmall(fmtRate(r.tx))}</b></div><div><span class="faint small">امروز</span><b class="ltr" data-live="today:${t.name}">${unitSmall(fmtBytes(t.today.rx + t.today.tx))}</b></div></div>
+    const p = peer(t.peer), port = t.stream ? `TCP ${t.stream.ports.join(", ")}` : t.base_port ? `${basePortName(t)} ${t.base_port}` : "";
+    const L = t.limits || {};
+    const tags = [t.obfs ? html`<span class="tag lock">${I.mask(12)} مبهم</span>` : "", L.rate_mbit ? html`<span class="tag">سقف <span class="ltr">${L.rate_mbit} Mbps</span></span>` : "", L.queue_mbit ? html`<span class="tag" title="صف هوشمند (CAKE) روی ${L.queue_mbit} Mbps">صف هوشمند</span>` : ""].filter(Boolean);
+    return html`<article class="tcard ${off ? "off" : ""}" data-key="tc-${t.name}">
+      <button class="tc-main" data-act="open-tunnel" data-name="${t.name}" aria-haspopup="dialog">
+        <div class="tc-top"><span class="tc-title"><b>${tname(t)}</b></span><span class="state"><i class="dot ${busy ? "busy" : st}"></i>${busy ? "در حال ری‌استارت…" : label}</span></div>
+        <div class="tc-type"><span class="tc-kind">${kindTitle(t)}</span>${port ? html`<span class="ltr">${port}</span>` : ""}${t.stream ? html`<span>${t.settings && t.settings.reverse ? "معکوس" : "مستقیم"}، ${t.stream.sessions} از ${t.stream.want} جلسه</span>` : ""}</div>
+        <div class="tc-rates"><div><span>دانلود</span><b class="ltr" data-live="rx:${t.name}">${fmtRate(r.rx)}</b></div><div><span>آپلود</span><b class="ltr" data-live="tx:${t.name}">${fmtRate(r.tx)}</b></div><div><span>امروز</span><b class="ltr" data-live="today:${t.name}">${fmtBytes(t.today.rx + t.today.tx)}</b></div></div>
+        <dl class="tc-facts">
+          <dt>سرور</dt><dd>${flag(p && p.country)} <bdi>${pname(t.peer) || "دستگاه دیگر"}</bdi></dd>
+          <dt>IP مقابل</dt><dd class="ltr">${t.far_ip}</dd>
+          <dt>پینگ</dt><dd class="${h && h.probes >= 3 && !h.passes && !off ? "bad" : ""}">${ping || "—"}</dd>
+          <dt>رمزنگاری</dt><dd>${t.encrypt || t.auto_encrypt ? encryptTag(t) : html`<span class="faint">ندارد</span>`}</dd>
+        </dl>
+        ${tags.length ? html`<div class="tc-tags">${tags}</div>` : ""}
         ${off ? "" : pingTrend(pings && Object.assign({ name: t.name }, pings))}
-        <div class="tc-tags">${t.stream ? html`<span class="tag">${t.settings && t.settings.reverse ? "معکوس" : "مستقیم"} · ${t.stream.sessions}/${t.stream.want} جلسه</span>` : ""}${profileTag(t)}${encryptTag(t)}${t.obfs ? html`<span class="tag lock">${I.mask(12)} مبهم</span>` : ""}${t.limits && t.limits.rate_mbit ? html`<span class="tag ltr">≤ ${t.limits.rate_mbit} Mbps</span>` : ""}${t.limits && t.limits.queue_mbit ? html`<span class="tag" title="صف هوشمند (CAKE) روی ${t.limits.queue_mbit} Mbps">صف هوشمند</span>` : ""}</div>
       </button>
       <footer class="tc-foot">
         <button class="btn sm" data-act="test" data-name="${t.name}">${I.gauge(14)} تست</button>
         ${t.managed ? "" : html`<button class="btn sm" data-act="tunnel-restart" data-name="${t.name}" ${busy || off ? "disabled" : ""}>${I.sync(14)} ری‌استارت</button>
         <button class="btn sm ${off ? "primary" : "ghost"}" data-act="tunnel-power" data-name="${t.name}">${I.power(14)} ${off ? "روشن" : "خاموش"}</button>`}
-        <span class="grow"></span>
-        <button class="btn sm ghost icon" data-act="toggle-tunnel" data-name="${t.name}" aria-label="جزئیات">${I.chev(16)}</button>
       </footer>
     </article>`;
   }
@@ -1774,7 +1808,7 @@
     const peaks = (s.pa || []).filter((v) => v != null && v > 0);
     const avg = vals.reduce((a, b) => a + b, 0) / vals.length, lo = Math.min(...vals), hi = Math.max(...(peaks.length ? peaks : vals));
     const range = (PRANGES.find(([k]) => k === S.tpr) || PRANGES[0])[1];
-    return html`<div class="tc-ping" data-act="ping-open" data-name="${s.name || ""}" title="جزئیات پینگ">${sparkline(s.a, { w: 300, h: 38, fit: true, points: 60 })}<span>پینگ ${range}: میانگین <b class="ltr">${ms(avg)}</b> · کمترین <b class="ltr">${ms(lo)}</b> · بیشترین <b class="ltr">${ms(hi)}</b></span></div>`;
+    return html`<div class="tc-ping" data-act="${s.act || "ping-open"}" data-name="${s.name || ""}" title="${s.act ? "پینگ عضوی که در هر لحظه فعال بوده" : "جزئیات پینگ"}">${sparkline(s.a, { w: 300, h: 38, fit: true, points: 60 })}<span class="tc-pf"><span>پینگ در ${range}</span><span>کمترین <b>${ms(lo)}</b></span><span>میانگین <b>${ms(avg)}</b></span><span>بیشترین <b>${ms(hi)}</b></span></span></div>`;
   }
 
   // ---------- ping of one tunnel, in detail ----------
@@ -2035,24 +2069,8 @@
     const autoHelp = st.encrypt === "auto" ? html`<span class="help">از ساده به پیشرفته: بدون رمز، بعد هر رمز IPsec${base.kind === "tcp" ? "" : "، بعد NeoObfs"}. تا وقتی ترافیک رد می‌شود دست نمی‌خورد؛ اگر رد نشد مرحله‌ی بعد را می‌زند، تانل را روی هر دو سرور ری‌استارت می‌کند و ${autoWaitMin()} دقیقه صبر می‌کند. اگر پورت‌های این تانل پشتیبانِ سالم داشته باشند به آن می‌روند و این تانل فقط بررسی می‌شود تا سالم شود و پورت‌ها برگردند.${t.auto_encrypt ? html` الان: <b>${rungTitle(t.encrypt)}</b>.` : ""}</span>` : "";
     const m = S.mtu[t.name];
     const tab = t.managed && S.dtab[t.name] !== "events" ? "overview" : (S.dtab[t.name] || "overview");
-    const tabs = t.managed ? [["overview", "نمای کلی"], ["events", "رویدادها"]] : [["overview", "نمای کلی"], ["events", "رویدادها"], ["nightly", "تست‌های شبانه"], ["limits", "محدودیت‌ها"], ["settings", "تنظیمات"]];
+    const tabs = t.managed ? [["overview", "نمای کلی"], ["events", "رویدادها"]] : [["overview", "نمای کلی"], ["events", "رویدادها"], ["nightly", "تست شبانه"], ["limits", "محدودیت‌ها"], ["settings", "تنظیمات"]];
     return html`<div class="detail">
-        <div class="row dbar">
-          <button class="btn sm" data-act="test" data-name="${t.name}">${I.gauge(15)} تست سرعت</button>
-          ${t.managed || t.stream ? "" : html`<button class="btn sm" data-act="mtu" data-name="${t.name}">${I.ruler(15)} بهترین MTU</button>`}
-          <button class="btn sm" data-act="mtr" data-name="${t.name}">${I.wave(15)} مسیر (MTR)</button>
-          <button class="btn sm" data-act="drawer" data-type="tunnel" data-name="${t.name}">نمودار</button>
-          <button class="btn sm" data-act="ping-open" data-name="${t.name}">${I.wave(15)} پینگ</button>
-          ${t.managed ? "" : html`<button class="btn sm" data-act="tunnel-restart" data-name="${t.name}" ${S.restarting[t.name] || (t.limits && t.limits.disabled) ? "disabled" : ""}>${I.sync(15)} ری‌استارت</button>`}
-          ${t.peer && peer(t.peer) ? html`<button class="btn sm ghost" data-act="setup" data-name="${t.peer}">${I.term(15)} دستور اتصال</button>` : ""}
-          ${!t.peer && !t.managed ? html`<button class="btn sm ghost" data-act="mikrotik" data-name="${t.name}">${I.term(15)} دستورهای میکروتیک</button>` : ""}
-          <span class="grow"></span>
-          ${t.managed ? "" : safeField(true)}
-          ${t.managed ? "" : html`<button class="btn sm ${t.limits.disabled ? "primary" : "ghost"}" data-act="tunnel-power" data-name="${t.name}">${I.power(15)} ${t.limits.disabled ? "روشن کردن" : "خاموش کردن"}</button>`}
-          ${droppedOn(t) ? html`<button class="btn sm primary" data-act="restore-tunnel" data-peer="${t.peer}" data-name="${t.name}">${I.sync(15)} ساخت دوباره روی ${pname(t.peer)}</button>` : ""}
-          ${t.managed ? html`<button class="btn sm danger" data-act="drop-tunnel" data-name="${t.name}" title="برای وقتی که سرور اصلی در دسترس نیست">${I.trash(15)} حذف فقط از این سرور</button>`
-            : html`<button class="btn sm danger" data-act="del-tunnel" data-name="${t.name}">${I.trash(15)} حذف</button>`}
-        </div>
       ${html`<div class="seg dtabs" role="tablist">${tabs.map(([id, l]) => html`<button type="button" role="tab" aria-selected="${tab === id}" class="${tab === id ? "on" : ""}" data-act="dtab" data-name="${t.name}" data-tab="${id}">${l}</button>`)}</div>`}
       ${tab === "events" ? eventsPane(t) : ""}
       ${tab === "nightly" ? nightlyPane(t) : ""}
@@ -2062,19 +2080,19 @@
           <div><div class="k">این ماه</div><div class="v ltr">${fmtBytes(t.month.rx + t.month.tx)}</div></div>
           <div><div class="k">از ابتدا</div><div class="v ltr">${fmtBytes(t.total.rx + t.total.tx)}</div></div>
         </div>
-        <dl class="kv">
-          ${t.here4 ? html`<dt>IPv4 این طرف ⇄ آن طرف</dt><dd class="ltr">${t.here4.split("/")[0]} ⇄ ${t.there4}</dd>` : ""}
-          ${t.here6 ? html`<dt>IPv6</dt><dd class="ltr small">${t.here6.split("/")[0]} ⇄ ${t.there6}</dd>` : ""}
+        <dl class="tc-facts">
+          ${t.here4 ? html`<dt>IP داخلی این سرور</dt><dd class="ltr">${t.here4.split("/")[0]}</dd><dt>IP داخلی سرور مقابل</dt><dd class="ltr">${t.there4}</dd>` : ""}
+          ${t.here6 ? html`<dt>IPv6 این سرور</dt><dd class="ltr">${t.here6.split("/")[0]}</dd><dt>IPv6 سرور مقابل</dt><dd class="ltr">${t.there6}</dd>` : ""}
           ${t.stream ? html`<dt>جهت</dt><dd>${dirName(t.settings && t.settings.reverse)}: ${t.stream.listens ? "این سرور گوش می‌دهد و سرور مقابل وصل می‌شود" : "این سرور به سرور مقابل وصل می‌شود"}</dd>
           <dt>پورت‌ها (به ترتیب امتحان)</dt><dd class="ltr">${t.stream.ports.join(", ")}</dd>
           <dt>جلسه‌ها</dt><dd>${t.stream.sessions} باز از ${t.stream.want}</dd>
           <dt>اتصال‌های باز کاربران</dt><dd>${t.stream.conns}</dd>
           ${t.stream.sni ? html`<dt>SNI</dt><dd class="ltr">${t.stream.sni}</dd>` : ""}`
-          : html`<dt>لایه‌ها</dt><dd>${(t.stack || []).map((l) => html`<span class="tag ltr">${l.kind} · ${l.mtu || "-"}</span> `)}</dd>
+          : html`<dt>لایه‌ها</dt><dd>${(t.stack || []).length ? t.stack.map((l) => html`<span class="lay"><bdi>${l.kind}</bdi>${l.mtu ? html` <span class="faint">MTU ${l.mtu}</span>` : ""}</span>`) : "—"}</dd>
           ${t.relay_ports && t.relay_ports.length ? html`<dt>پورت‌های رله (به ترتیب امتحان)</dt><dd class="ltr">${t.relay_ports.join(", ")}</dd>` : ""}`}
           <dt>حالت سرعت</dt><dd>${(PROFILES.find(([id]) => id === (t.settings.profile || "balanced")) || PROFILES[1])[1]}</dd>
           ${t.settings.lanes > 1 ? html`<dt>مسیرهای موازی</dt><dd>${t.settings.lanes} lane</dd>` : ""}
-          ${t.stream ? "" : html`<dt>MTU فعلی</dt><dd class="ltr">${t.mtu || "-"}${t.path_mtu ? ` (path ${t.path_mtu})` : ""}</dd>`}
+          ${t.stream ? "" : html`<dt>MTU فعلی</dt><dd>${t.mtu || "—"}${t.path_mtu ? html` <span class="faint">(مسیر ${t.path_mtu})</span>` : ""}</dd>`}
           ${t.health && t.health.action ? html`<dt>آخرین اقدام خودکار</dt><dd>${actionText(t.health)} · ${F.dmhm.format(new Date(t.health.action_at * 1000))}</dd>` : ""}
           ${t.wg_key ? html`<dt>کلید عمومی WireGuard</dt><dd class="ltr small sens">${t.wg_key} <button class="btn sm ghost icon" data-act="copy" data-text="${t.wg_key}" aria-label="کپی کلید">${I.copy(14)}</button></dd>` : ""}
         </dl>
@@ -2101,6 +2119,24 @@
         <div class="form-foot"><button class="btn primary" type="submit">ذخیره‌ی تنظیمات</button><button class="btn ghost" type="button" data-act="reset-tset" data-name="${t.name}">بازگردانی</button><span class="grow"></span>${safeField()}</div>
       </form>`}
       </div>` : ""}
+      ${tab === "overview" ? html`<div class="dacts">
+          <div class="dtools">
+            <button data-act="test" data-name="${t.name}">${I.gauge(20)}تست سرعت</button>
+            <button data-act="ping-open" data-name="${t.name}">${I.wave(20)}پینگ</button>
+            <button data-act="drawer" data-type="tunnel" data-name="${t.name}">${I.chart(20)}نمودار</button>
+            <button data-act="mtr" data-name="${t.name}">${I.tunnel(20)}مسیر (MTR)</button>
+            ${t.managed || t.stream ? "" : html`<button data-act="mtu" data-name="${t.name}">${I.ruler(20)}بهترین MTU</button>`}
+            ${t.managed ? "" : html`<button data-act="tunnel-restart" data-name="${t.name}" ${S.restarting[t.name] || (t.limits && t.limits.disabled) ? "disabled" : ""}>${I.sync(20)}ری‌استارت</button>`}
+            ${t.peer && peer(t.peer) ? html`<button data-act="setup" data-name="${t.peer}">${I.term(20)}دستور اتصال</button>` : ""}
+            ${!t.peer && !t.managed ? html`<button data-act="mikrotik" data-name="${t.name}">${I.term(20)}میکروتیک</button>` : ""}
+          </div>
+          ${droppedOn(t) ? html`<button class="btn primary" data-act="restore-tunnel" data-peer="${t.peer}" data-name="${t.name}">${I.sync(15)} ساخت دوباره روی ${pname(t.peer)}</button>` : ""}
+          ${t.managed ? "" : html`<label class="dsafe"><span><b>اعمال امن</b><small>اگر تغییری مسیر را قطع کرد و تأیید نشد، بعد از ۶۰ ثانیه خودکار برمی‌گردد.</small></span><span class="switch"><input type="checkbox" data-act="safe-pref" ${S.safe ? "checked" : ""} aria-label="اعمال امن"></span></label>`}
+          <div class="dend">
+            ${t.managed ? html`<button class="btn danger" data-act="drop-tunnel" data-name="${t.name}" title="برای وقتی که سرور اصلی در دسترس نیست">${I.trash(16)} حذف فقط از این سرور</button>`
+              : html`<button class="btn ${t.limits.disabled ? "primary" : ""}" data-act="tunnel-power" data-name="${t.name}">${I.power(16)} ${t.limits.disabled ? "روشن کردن" : "خاموش کردن"}</button><button class="btn danger" data-act="del-tunnel" data-name="${t.name}">${I.trash(16)} حذف تانل</button>`}
+          </div>
+        </div>` : ""}
     </div>`;
   }
 
@@ -3026,23 +3062,22 @@
       : stale ? ["bad", "در دسترس نیست"]
       : p.in_sync ? ["ok", "متصل و همگام"] : ["warn", "عقب از تغییرات"];
     return html`<article class="peer ${up ? "busy" : ""}">
-      <header><div><span class="pname">${flag(p.country)}<b>${plabel(p)}</b>${renameBtn("server", p.name)}</span><span class="ltr faint small">${p.address}${p.label ? ` · ${p.name}` : ""}</span></div><span class="state"><i class="dot ${cls}"></i>${label}</span></header>
-      <dl>
-        <div><dt>نسخه</dt><dd class="ltr">${p.version || "-"} ${outdated && !up ? html`<span class="tag warn">قدیمی</span>` : p.paired && p.version ? html`<span class="tag">به‌روز</span>` : ""}</dd></div>
-        <div><dt>تانل‌ها</dt><dd>${p.tunnels}${p.neoexit ? html` <a class="tag ok" href="#/neoexit" title="NeoExit روی این سرور روشن است">NeoExit</a>` : ""}</dd></div>
-        <div><dt>آخرین ارتباط</dt><dd>${ago(p.last_seen)}</dd></div>
+      <header><div><span class="pname" title="${p.name}">${flag(p.country)}<b>${plabel(p)}</b>${renameBtn("server", p.name)}</span><span class="ltr faint">${p.address}</span></div><span class="state"><i class="dot ${cls}"></i>${label}</span></header>
+      <dl class="tc-facts">
+        <dt>نسخه</dt><dd><span class="ltr">${p.version || "—"}</span>${outdated && !up ? html`<span class="tag warn">قدیمی</span>` : ""}</dd>
+        <dt>تانل‌ها</dt><dd>${p.tunnels}${p.neoexit ? html` <a class="tag ok" href="#/neoexit" title="NeoExit روی این سرور روشن است">NeoExit</a>` : ""}</dd>
+        <dt>آخرین ارتباط</dt><dd>${ago(p.last_seen)}</dd>
       </dl>
       ${(p.dropped || []).length ? html`<div class="note warn small" style="margin:10px 0 0">${p.dropped.length} تانل این سرور روی ${plabel(p)} دستی حذف شده (<span class="ltr">${p.dropped.join(", ")}</span>) و آنجا ساخته نمی‌شود.
         <div style="margin-top:6px"><button class="btn sm" data-act="restore-tunnel" data-peer="${p.name}">${I.sync(14)} ساخت دوباره</button></div></div>` : ""}
       <footer>
-        ${!p.paired ? html`<button class="btn sm primary" data-act="setup" data-name="${p.name}">${I.term(15)} دستور اتصال</button>`
-          : html`${outdated || up ? html`<button class="btn sm primary" data-act="upgrade" data-name="${p.name}" ${up ? "disabled" : ""}>${I.upgrade(15)} ${up ? "در حال ارتقا…" : `ارتقا به ${ov.node.version}`}</button>` : ""}
-            ${p.smart ? html`<button class="btn sm ${outdated || up ? "" : "primary"}" data-act="smart-new" data-peer="${p.name}" title="تست همه‌ی پروتکل‌ها و ساخت بهترین با رزرو آماده">${I.bolt(15)} تانل هوشمند</button>` : ""}
-            <button class="btn sm" data-act="bench" data-name="${p.name}" title="مقایسه‌ی سرعت انواع تانل">${I.gauge(15)} مقایسه</button>
-            <button class="btn sm icon" data-act="sync" data-name="${p.name}" title="همگام‌سازی" aria-label="همگام‌سازی">${I.sync(15)}</button>
-            <button class="btn sm icon" data-act="setup" data-name="${p.name}" title="دستور اتصال" aria-label="دستور اتصال">${I.term(15)}</button>`}
-        <span class="grow"></span>
-        <button class="btn sm danger icon" data-act="del-server" data-name="${p.name}" title="حذف سرور" aria-label="حذف سرور">${I.trash(15)}</button>
+        ${!p.paired ? html`<div class="peer-main"><button class="btn primary" data-act="setup" data-name="${p.name}">${I.term(16)} دستور اتصال</button></div>`
+          : outdated || up || p.smart ? html`<div class="peer-main">${outdated || up ? html`<button class="btn primary" data-act="upgrade" data-name="${p.name}" ${up ? "disabled" : ""}>${I.upgrade(16)} ${up ? "در حال ارتقا…" : html`ارتقا به <span class="ltr">${ov.node.version}</span>`}</button>` : ""}
+            ${p.smart ? html`<button class="btn ${outdated || up ? "" : "primary"}" data-act="smart-new" data-peer="${p.name}" title="تست همه‌ی پروتکل‌ها و ساخت بهترین با رزرو آماده">${I.bolt(16)} تانل هوشمند</button>` : ""}</div>` : ""}
+        <div class="peer-acts">${p.paired ? html`<button data-act="bench" data-name="${p.name}" title="مقایسه‌ی سرعت انواع تانل">${I.gauge(18)}مقایسه</button>
+          <button data-act="sync" data-name="${p.name}">${I.sync(18)}همگام‌سازی</button>
+          <button data-act="setup" data-name="${p.name}">${I.term(18)}دستور اتصال</button>` : ""}
+          <button class="danger" data-act="del-server" data-name="${p.name}">${I.trash(18)}حذف</button></div>
       </footer>
     </article>`;
   }
@@ -3190,7 +3225,7 @@
     if (!fs.length) return html`<div class="panel"><div class="empty">${I.ports(32)}<b>فورواردی تعریف نشده</b>ترافیک ورودی پورت‌های این سرور را از داخل تانل به سرور مقصد بفرستید.<br><button class="btn primary" data-act="add-forward">${I.plus(16)} فوروارد جدید</button></div></div>${proxies}`;
     const rows = fs.map((f, i) => {
       const k = f.tunnel + "|" + f.ports, r = prate(f), month = f.month ? f.month.rx + f.month.tx : 0;
-      return html`<tr class="click" data-act="port-chart" data-key="${portKey(f)}" ${manual ? raw(`draggable="true" data-port-drag="${esc(portKey(f))}"`) : ""}>
+      return html`<tr class="click" data-act="edit-fwd" data-key="${k}" ${manual ? raw(`draggable="true" data-port-drag="${esc(portKey(f))}"`) : ""}>
         ${manual ? html`<td class="pmove"><span class="pgrip" title="برای جابه‌جایی بکشید">${I.grip(15)}</span>${moveBtns(f, i, fs.length)}</td>` : ""}
         <td><b class="ltr">${f.ports}</b><div class="faint small"><span class="ltr">${f.public}</span> · ${f.proto === "both" ? "TCP + UDP" : f.proto.toUpperCase()}</div>${f.plan ? html`<div class="psold">${saleTags(f)}</div>` : ""}</td>
         <td>${tlabel(f.tunnel)} <span class="faint">به</span> ${pname(f.peer)}<div class="faint small"><span class="ltr">${f.target}:${f.to || f.ports}</span></div>${f.backup ? html`<div style="margin-top:4px">${fwdPath(f)}</div>` : ""}</td>
@@ -3198,28 +3233,28 @@
         <td class="ltr"><span class="dl">↓ ${fmtRate(r.rx)}</span><br><span class="ul">↑ ${fmtRate(r.tx)}</span></td>
         <td class="ltr"><b>${fmtBytes(f.today.rx + f.today.tx)}</b><div class="faint small">↓ ${fmtBytes(f.today.rx)} · ↑ ${fmtBytes(f.today.tx)}</div></td>
         <td class="ltr hide-sm"><b>${fmtBytes(month)}</b><div class="faint small">کل ${fmtBytes(f.rx + f.tx)}</div></td>
-        <td class="acts"><button class="btn sm ghost icon" data-act="port-chart" data-key="${portKey(f)}" aria-label="نمودار ترافیک پورت ${f.ports}" title="نمودار ترافیک">${I.chart(15)}</button><button class="btn sm ghost icon ${f.plan ? "on" : ""}" data-act="port-sale" data-key="${portKey(f)}" aria-label="فروش و محدودیت پورت ${f.ports}" title="فروش و محدودیت">${I.tag(15)}</button><button class="btn sm" data-act="edit-fwd" data-key="${k}">${I.edit(14)} ویرایش</button><button class="btn sm danger icon" data-act="del-forward" data-tunnel="${f.tunnel}" data-ports="${f.ports}" aria-label="حذف فوروارد ${f.ports}">${I.trash(15)}</button></td></tr>`;
+        <td class="acts"><button class="btn sm" data-act="port-chart" data-key="${portKey(f)}" title="مدیریت ترافیک پورت ${f.ports}">${I.chart(15)} ترافیک</button><button class="btn sm ghost icon ${f.plan ? "on" : ""}" data-act="port-sale" data-key="${portKey(f)}" aria-label="فروش و محدودیت پورت ${f.ports}" title="فروش و محدودیت">${I.tag(15)}</button><button class="btn sm ghost icon" data-act="edit-fwd" data-key="${k}" aria-label="ویرایش پورت ${f.ports}" title="ویرایش">${I.edit(15)}</button><button class="btn sm danger icon" data-act="del-forward" data-tunnel="${f.tunnel}" data-ports="${f.ports}" aria-label="حذف فوروارد ${f.ports}">${I.trash(15)}</button></td></tr>`;
     });
     const cards = fs.map((f, i) => {
       const k = f.tunnel + "|" + f.ports, r = prate(f), month = f.month ? f.month.rx + f.month.tx : 0;
-      return html`<article class="pcard" data-act="port-chart" data-key="${portKey(f)}">
-        <div class="pc-h"><b class="ltr pc-port">${f.ports}</b><span class="pc-proto">${f.proto === "both" ? "TCP + UDP" : f.proto.toUpperCase()}</span><span class="grow"></span>${fwdModeLabel(f)}</div>
-        <div class="pc-route">${tlabel(f.tunnel)} <span class="faint">به</span> ${pname(f.peer)} <span class="faint">·</span> <span class="ltr faint">${f.target}:${f.to || f.ports}</span></div>
+      return html`<article class="pcard" data-act="edit-fwd" data-key="${k}">
+        <div class="pc-h"><button class="ltr pc-port" data-act="edit-fwd" data-key="${k}" aria-label="ویرایش پورت ${f.ports}">${f.ports}</button><span class="pc-proto">${f.proto === "both" ? "TCP + UDP" : f.proto.toUpperCase()}</span><span class="grow"></span>${fwdModeLabel(f)}</div>
+        <dl class="tc-facts"><dt>تانل</dt><dd>${tlabel(f.tunnel)}</dd><dt>سرور</dt><dd>${flag((peer(f.peer) || {}).country)} <bdi>${pname(f.peer)}</bdi></dd><dt>مقصد</dt><dd class="ltr">${f.target}:${f.to || f.ports}</dd></dl>
         ${f.backup ? html`<div class="pc-path">${fwdPath(f)}</div>` : ""}
         ${f.plan ? html`<div class="psold">${saleTags(f)}</div>` : ""}
-        <div class="pc-live ltr"><span class="dl">↓ ${fmtRate(r.rx)}</span><span class="ul">↑ ${fmtRate(r.tx)}</span></div>
+        <div class="pc-live"><span class="dl"><i>دانلود</i><b class="ltr">${fmtRate(r.rx)}</b></span><span class="ul"><i>آپلود</i><b class="ltr">${fmtRate(r.tx)}</b></span></div>
         <div class="pc-stats">
           <div><span>امروز</span><b class="ltr">${fmtBytes(f.today.rx + f.today.tx)}</b><small class="ltr">↓ ${fmtBytes(f.today.rx)} · ↑ ${fmtBytes(f.today.tx)}</small></div>
           <div><span>این ماه</span><b class="ltr">${fmtBytes(month)}</b></div>
           <div><span>از ابتدا</span><b class="ltr">${fmtBytes(f.rx + f.tx)}</b></div>
         </div>
-        <div class="pc-acts">${manual ? html`<span class="pc-move">${moveBtns(f, i, fs.length)}</span>` : ""}<span class="grow"></span><button class="btn sm ghost icon" data-act="port-chart" data-key="${portKey(f)}" aria-label="نمودار ترافیک پورت ${f.ports}">${I.chart(16)}</button><button class="btn sm ghost icon ${f.plan ? "on" : ""}" data-act="port-sale" data-key="${portKey(f)}" aria-label="فروش و محدودیت پورت ${f.ports}">${I.tag(16)}</button><button class="btn sm ghost icon" data-act="edit-fwd" data-key="${k}" aria-label="ویرایش ${f.ports}">${I.edit(16)}</button><button class="btn sm ghost icon danger" data-act="del-forward" data-tunnel="${f.tunnel}" data-ports="${f.ports}" aria-label="حذف فوروارد ${f.ports}">${I.trash(16)}</button></div></article>`;
+        <div class="pc-acts">${manual ? html`<span class="pc-move">${moveBtns(f, i, fs.length)}</span>` : ""}<span class="grow"></span><button class="btn sm pc-traffic" data-act="port-chart" data-key="${portKey(f)}">${I.chart(16)} ترافیک</button><button class="btn sm ghost icon ${f.plan ? "on" : ""}" data-act="port-sale" data-key="${portKey(f)}" aria-label="فروش و محدودیت پورت ${f.ports}">${I.tag(16)}</button><button class="btn sm ghost icon danger" data-act="del-forward" data-tunnel="${f.tunnel}" data-ports="${f.ports}" aria-label="حذف فوروارد ${f.ports}">${I.trash(16)}</button></div></article>`;
     });
     return html`<div class="panel pports"><header><h2>فورواردها</h2><span class="aside">${fs.length} پورت · ترافیک خود کاربران، پیش از سربار تانل</span></header>
       <div class="psort"><span class="faint small">مرتب‌سازی</span><div class="seg sm" role="radiogroup" aria-label="مرتب‌سازی پورت‌ها">${PORT_SORTS.map(([v, l]) => html`<button type="button" role="radio" aria-checked="${(S.portSort || "manual") === v}" class="${(S.portSort || "manual") === v ? "on" : ""}" data-act="port-sort" data-value="${v}">${l}</button>`)}</div>${manual ? html`<span class="faint small psort-hint">ردیف‌ها را بکشید یا با پیکان‌ها جابه‌جا کنید؛ این ترتیب ذخیره می‌شود.</span>` : ""}</div>
       <div class="pcards">${cards}</div>
       <div class="tbl-wrap pmon-wrap"><table class="t pmon"><thead><tr>${manual ? html`<th class="pmove" aria-label="ترتیب"></th>` : ""}<th>پورت</th><th>تانل و مقصد</th><th class="hide-sm">حالت</th><th>الان</th><th>امروز</th><th class="hide-sm">این ماه</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="help pports-note">روی هر ردیف بزنید تا نمودار ترافیک آن پورت در بازه‌های مختلف باز شود.</p></div>
+      <p class="help pports-note">برای ویرایش، روی خود پورت بزنید. نمودار و جزئیات مصرف در دکمه‌ی «ترافیک» است.</p></div>
       ${proxies}`;
   }
 
@@ -3375,6 +3410,8 @@
   // A failure in plain words; the exact error stays in the tooltip.
   function errText(e) {
     e = e || "";
+    const stl = e.match(/(upload|download): traffic stops: pings pass, but data stood still after ([\d.]+) s/);
+    if (stl) return `پینگ رد می‌شود ولی ترافیک واقعی نه: ${stl[1] === "upload" ? "ارسال" : "دریافت"} بعد از ${stl[2]} ثانیه کاملاً ایستاد. فایروال یا فیلترینگ مسیر جریان را می‌بُرد؛ پورت یا نوع تانل را عوض کنید. اگر FakeTCP است، اول هر دو سرور را به آخرین نسخه‌ی NeoTunnel برسانید.`;
     if (/no traffic passes/.test(e)) return "بسته‌ها از این مسیر رد نشدند: مسیر یا فایروال ارائه‌دهنده این نوع ترافیک را نمی‌گذارد.";
     const m = e.match(/skipped: tunnel ([\w-]+)/);
     if (m) return `تست نشد: تانل ${m[1]} همین دو آدرس را با همین نوع گرفته و کرنل دومی را نمی‌پذیرد.`;
@@ -3543,6 +3580,7 @@
   function viewSettings() {
     const pane = { node: setNode, access: setAccess, defaults: setDefaults, net: setNet, guard: setGuard, telegram: setTelegram, fetch: setFetch, api: setAPI, history: setHistory, traffic: setTraffic, maint: setMaint, about: setAbout }[S.sec] || setNode;
     return html`<div class="settings">
+      <select class="input sec-pick" data-act="sec-pick" aria-label="بخش تنظیمات">${SECS.map(([k, l]) => html`<option value="${k}" ${(S.sec || "node") === k ? "selected" : ""}>${l}</option>`)}</select>
       <nav class="snav" aria-label="بخش‌های تنظیمات">${SECS.map(([k, l]) => html`<button class="${S.sec === k ? "on" : ""}" data-act="sec" data-sec="${k}">${l}</button>`)}</nav>
       <div class="spane" data-key="sec-${S.sec}">${pane()}</div></div>`;
   }
@@ -3653,7 +3691,7 @@
     const label = (sc) => SCOPES.find(([k]) => k === sc)[1];
     const rows = st.ports.map((p) => {
       const k = p.proto + "/" + p.port, cur = g.ports[k] || "auto";
-      return html`<tr><td class="ltr" style="text-align:start">${p.port}/${p.proto}</td><td class="small">${what(p)}</td><td><select class="input sm" data-act="gd-port" data-key="${k}" aria-label="دسترسی پورت ${p.port}"><option value="auto" ${cur === "auto" ? "selected" : ""}>خودکار (${label(auto(p))})</option>${SCOPES.map(([val, l]) => html`<option value="${val}" ${cur === val ? "selected" : ""}>${l}</option>`)}</select></td></tr>`;
+      return html`<tr><td><b class="ltr">${p.port}/${p.proto}</b></td><td data-l="برنامه">${what(p)}</td><td data-l="دسترسی"><select class="input sm" data-act="gd-port" data-key="${k}" aria-label="دسترسی پورت ${p.port}"><option value="auto" ${cur === "auto" ? "selected" : ""}>خودکار (${label(auto(p))})</option>${SCOPES.map(([val, l]) => html`<option value="${val}" ${cur === val ? "selected" : ""}>${l}</option>`)}</select></td></tr>`;
     });
     return html`<div class="panel"><header><h2>فایروال</h2><span class="aside">${state}</span></header><div class="in stack">
       <p class="help" style="margin:0">همه‌چیز روی کارت شبکه‌ی عمومی (<span class="ltr">${(st.ifaces || []).join(", ") || "-"}</span>) بسته می‌شود، جز آنچه این سرور واقعاً استفاده می‌کند. پورت‌هایی که برنامه‌ها روی آن‌ها گوش می‌دهند هر چند ثانیه خودکار پیدا می‌شوند: اینباند تازه‌ی 3x-ui روی پورت تصادفی خودش باز می‌شود و پورتی که کسی رویش نیست بسته می‌ماند. تانل‌ها و ترافیک داخلشان دست نمی‌خورند.</p>
@@ -3664,7 +3702,7 @@
       <div class="form-foot"><button class="btn primary" data-act="save-guard">ذخیره</button><button class="btn ghost" data-act="guard-refresh">تازه‌سازی</button></div>
     </div></div>
     <div class="panel"><header><h2>پورت‌های باز</h2><span class="aside">${st.ports.length} پورت</span></header><div class="in">
-      ${st.ports.length ? html`<div class="tbl-wrap"><table class="t"><thead><tr><th>پورت</th><th>چه چیزی</th><th>چه کسی وصل شود</th></tr></thead><tbody>${rows}</tbody></table></div>` : html`<div class="muted">برنامه‌ای روی پورت عمومی گوش نمی‌دهد.</div>`}
+      ${st.ports.length ? html`<div class="tbl-wrap"><table class="t t-stack"><thead><tr><th>پورت</th><th>چه چیزی</th><th>چه کسی وصل شود</th></tr></thead><tbody>${rows}</tbody></table></div>` : html`<div class="muted">برنامه‌ای روی پورت عمومی گوش نمی‌دهد.</div>`}
       <p class="help" style="margin:10px 0 0">«خودکار» یعنی فورواردها و اینباندهای Xray طبق کلید «فقط از ایران» و بقیه برای همه باز. پورت‌های خود NeoTunnel فقط برای سرورهای مقصد بازند و اینجا نیستند.</p>
     </div></div>
     <div class="panel"><header><h2>فهرست آدرس‌ها</h2></header><div class="in stack">
@@ -3747,11 +3785,11 @@
     if (!v) { loadAPI(); return html`<div class="panel"><div class="in muted">در حال خواندن…</div></div>`; }
     const d = S.apid || (S.apid = { name: "", scope: "ports", url: v.webhook.url || "", secret: v.webhook.secret || "" });
     const made = S.apiMade;
-    const rows = v.tokens.map((k) => html`<tr><td><b>${k.name}</b><div class="faint small ltr">nt_${k.id}…</div></td><td>${(TOKEN_SCOPES.find((x) => x[0] === k.scope) || [, k.scope])[1].split(":")[0]}</td><td>${F.dmy.format(new Date(k.created * 1000))}</td><td>${k.last_used ? ago(k.last_used) : "هنوز نه"}</td><td class="acts"><button type="button" class="btn sm danger icon" data-act="token-rm" data-id="${k.id}" aria-label="حذف توکن ${k.name}">${I.trash(15)}</button></td></tr>`);
+    const rows = v.tokens.map((k) => html`<tr><td><b>${k.name}</b><div class="faint small ltr">nt_${k.id}…</div></td><td data-l="دسترسی">${(TOKEN_SCOPES.find((x) => x[0] === k.scope) || [, k.scope])[1].split(":")[0]}</td><td data-l="ساخته شده">${F.dmy.format(new Date(k.created * 1000))}</td><td data-l="آخرین استفاده">${k.last_used ? ago(k.last_used) : "هنوز نه"}</td><td class="acts"><button type="button" class="btn sm danger icon" data-act="token-rm" data-id="${k.id}" aria-label="حذف توکن ${k.name}">${I.trash(15)}</button></td></tr>`);
     return html`<div class="panel"><header><h2>توکن‌های API</h2><span class="aside">برای برنامه‌ها، بدون رمز پنل</span></header><div class="in stack">
         <p class="help" style="margin:0">برنامه‌ای مثل ربات فروش با هدر <span class="ltr">Authorization: Bearer nt_…</span> همان API پنل را صدا می‌زند. هر توکن فقط کاری را می‌کند که دسترسی‌اش اجازه می‌دهد و به رمز و تنظیمات پنل، پشتیبان‌ها، توکن‌ها، تلگرام، فایروال و کلیدهای سرورها هیچ‌وقت نمی‌رسد. راهنمای کامل در <span class="ltr">docs/api.md</span>.</p>
         ${made ? html`<div class="psale-st"><b>توکن ساخته شد؛ همین الان کپی کنید، دیگر نشان داده نمی‌شود:</b><div class="code ltr sens">${made}<button class="btn sm ghost icon" data-act="copy" data-text="${made}" aria-label="کپی">${I.copy(15)}</button></div></div>` : ""}
-        ${v.tokens.length ? html`<div class="tbl-wrap"><table class="t"><thead><tr><th>نام</th><th>دسترسی</th><th>ساخته شده</th><th>آخرین استفاده</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : html`<div class="muted small">هنوز توکنی نساخته‌اید.</div>`}
+        ${v.tokens.length ? html`<div class="tbl-wrap"><table class="t t-stack"><thead><tr><th>نام</th><th>دسترسی</th><th>ساخته شده</th><th>آخرین استفاده</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : html`<div class="muted small">هنوز توکنی نساخته‌اید.</div>`}
         <div class="grid2"><div class="field"><label for="tk-name">نام توکن تازه</label><input id="tk-name" class="input" maxlength="60" data-bind="apid.name" value="${d.name}" placeholder="مثلاً ربات فروش"></div>
           <div class="field"><label for="tk-scope">دسترسی</label><select id="tk-scope" class="input" data-bind="apid.scope">${TOKEN_SCOPES.map(([k, l]) => html`<option value="${k}" ${d.scope === k ? "selected" : ""}>${l}</option>`)}</select></div></div>
         <div class="form-foot"><button type="button" class="btn primary" data-act="token-add">${I.plus(15)} ساختن توکن</button></div>
@@ -3810,7 +3848,7 @@
     const e = S.pe || (S.pe = { name: "", net4: "", net6: "", was: "" });
     return html`<div class="panel"><header><h2>پریست‌های Address pool</h2><span class="aside">محدوده‌ای که آدرس داخلی تانل‌های جدید از آن برداشته می‌شود</span></header><div class="in stack">
       <div class="field"><label for="d-pool">پریست پیش‌فرض تانل‌های جدید</label><select id="d-pool" class="input" data-bind="defs.pool" style="max-width:320px">${S.ov.pools.map((p) => html`<option value="${p.name === "default" ? "" : p.name}" ${(d.pool || "") === (p.name === "default" ? "" : p.name) ? "selected" : ""}>${poolTitle(p)}</option>`)}</select><span class="help">برای اعمالش «ذخیره‌ی پیش‌فرض‌ها» را بزنید. در ساخت هر تانل هم می‌توانید پریست دیگری انتخاب کنید یا محدوده را دستی بدهید.</span></div>
-      <div class="tbl-wrap"><table class="t"><thead><tr><th>نام</th><th>محدوده</th><th>تانل‌ها</th><th></th></tr></thead><tbody>${S.ov.pools.map((p) => html`<tr><td><b dir="auto">${poolTitle(p)}</b>${p.builtin ? html` <span class="tag">آماده</span>` : ""}</td><td>${poolRange(p)}</td><td class="ltr">${p.tunnels}</td><td class="acts">${p.builtin ? "" : html`<button class="btn sm" data-act="pool-edit" data-name="${p.name}">${I.edit(14)} ویرایش</button> <button class="btn sm danger icon" data-act="pool-del" data-name="${p.name}" aria-label="حذف پریست ${p.name}">${I.trash(15)}</button>`}</td></tr>`)}</tbody></table></div>
+      <div class="tbl-wrap"><table class="t t-stack"><thead><tr><th>نام</th><th>محدوده</th><th>تانل‌ها</th><th></th></tr></thead><tbody>${S.ov.pools.map((p) => html`<tr><td><b dir="auto">${poolTitle(p)}</b>${p.builtin ? html` <span class="tag">آماده</span>` : ""}</td><td data-l="محدوده">${poolRange(p)}</td><td data-l="تانل‌ها" class="ltr">${p.tunnels}</td><td class="acts">${p.builtin ? "" : html`<button class="btn sm" data-act="pool-edit" data-name="${p.name}">${I.edit(14)} ویرایش</button> <button class="btn sm danger icon" data-act="pool-del" data-name="${p.name}" aria-label="حذف پریست ${p.name}">${I.trash(15)}</button>`}</td></tr>`)}</tbody></table></div>
       <p class="help" style="margin:0">هر تانل یک /30 از IPv4 و یک /64 از IPv6 می‌گیرد؛ تانل‌های دولایه (مثل 6to4) یک بلوک هم برای لایه‌ی زیرین می‌گیرند. عوض کردن یا حذف پریست روی تانل‌های ساخته‌شده اثری ندارد. اگر IPv6 ندهید، از محدوده‌ی ULA همین سرور برداشته می‌شود.</p>
       <div class="grid2">
         <div class="field"><label for="pe-n">${e.was ? "ویرایش پریست" : "نام پریست جدید"}</label><input id="pe-n" class="input" dir="auto" maxlength="32" data-bind="pe.name" value="${e.name}" placeholder="مثلاً دفتر مرکزی"></div>
@@ -3854,7 +3892,7 @@
     if (!si) { loadSystem(); return html`<div class="panel"><div class="in muted">در حال خواندن تنظیمات کرنل…</div></div>`; }
     return html`<div class="panel"><header><h2>بهینه‌سازی شبکه</h2><span class="aside">${si.boosted ? html`<span class="state"><i class="dot ok"></i>فعال</span>` : html`<span class="state"><i class="dot warn"></i>کامل نیست</span>`}</span></header><div class="in stack">
       <p class="help" style="margin:0">BBR و صف fq، بافرهای بزرگ‌تر و یافتن MTU در TCP؛ برای سرعت بیشتر روی مسیرهای دور و پرنوسان. تنظیم دائمی است و بعد از ریبوت می‌ماند.</p>
-      <table class="t"><thead><tr><th>تنظیم</th><th>پیشنهادی</th><th>فعلی</th></tr></thead><tbody>${si.sysctl.map((s) => html`<tr><td class="ltr small" style="text-align:start">${s.key}</td><td class="ltr small">${s.want}</td><td class="ltr small">${s.have === s.want ? html`<span class="state"><i class="dot ok"></i>${s.have}</span>` : html`<span class="state"><i class="dot warn"></i>${s.have || "-"}</span>`}</td></tr>`)}</tbody></table>
+      <table class="t t-stack"><thead><tr><th>تنظیم</th><th>پیشنهادی</th><th>فعلی</th></tr></thead><tbody>${si.sysctl.map((s) => html`<tr><td class="ltr small" style="text-align:start">${s.key}</td><td data-l="پیشنهادی" class="ltr small">${s.want}</td><td data-l="فعلی" class="ltr small">${s.have === s.want ? html`<span class="state"><i class="dot ok"></i>${s.have}</span>` : html`<span class="state"><i class="dot warn"></i>${s.have || "-"}</span>`}</td></tr>`)}</tbody></table>
       <div class="form-foot"><button class="btn primary" data-act="boost" ${si.boosted ? "disabled" : ""}>${si.boosted ? "اعمال شده" : "اعمال بهینه‌سازی"}</button></div>
     </div></div>
     <div class="panel"><header><h2>وضعیت سیستم</h2></header><div class="in"><dl class="kv">
@@ -3867,8 +3905,8 @@
     const ts = visible();
     return html`<div class="panel"><header><h2>آمار ترافیک</h2></header><div class="in stack">
       <p class="help" style="margin:0">سرویس هر ۱۰ ثانیه شمارنده‌ی هر تانل را می‌خواند و مجموع روزانه، ماهانه و کل را نگه می‌دارد؛ ساخت دوباره‌ی تانل یا ریبوت آن را صفر نمی‌کند. سابقه‌ی روزانه تا ۶۲ روز می‌ماند.</p>
-      ${ts.length ? html`<table class="t"><thead><tr><th>تانل</th><th class="num">امروز</th><th class="num">این ماه</th><th class="num">از ابتدا</th><th></th></tr></thead><tbody>${ts.map((t) => html`<tr><td>${tname(t)}</td><td class="num">${fmtBytes(t.today.rx + t.today.tx)}</td><td class="num">${fmtBytes(t.month.rx + t.month.tx)}</td><td class="num">${fmtBytes(t.total.rx + t.total.tx)}</td>
-        <td style="text-align:end"><button class="btn sm ghost" data-act="reset-traffic" data-name="${t.name}">صفر کردن</button></td></tr>`)}</tbody></table>` : html`<div class="muted">تانلی نیست.</div>`}
+      ${ts.length ? html`<table class="t t-stack"><thead><tr><th>تانل</th><th class="num">امروز</th><th class="num">این ماه</th><th class="num">از ابتدا</th><th></th></tr></thead><tbody>${ts.map((t) => html`<tr><td><b>${tname(t)}</b></td><td data-l="امروز" class="num">${fmtBytes(t.today.rx + t.today.tx)}</td><td data-l="این ماه" class="num">${fmtBytes(t.month.rx + t.month.tx)}</td><td data-l="از ابتدا" class="num">${fmtBytes(t.total.rx + t.total.tx)}</td>
+        <td class="acts" style="text-align:end"><button class="btn sm ghost" data-act="reset-traffic" data-name="${t.name}">صفر کردن</button></td></tr>`)}</tbody></table>` : html`<div class="muted">تانلی نیست.</div>`}
       <div class="form-foot"><button class="btn danger" data-act="reset-traffic" data-name="">صفر کردن آمار همه‌ی تانل‌ها</button></div>
     </div></div>`;
   }
@@ -3939,27 +3977,87 @@
   }
 
   // ---------- modals ----------
+  const phone = () => window.matchMedia("(max-width: 760px)").matches;
   function drawModal() {
+    if (S.sheetDrag) return; // a finger is moving it
     const root = $("#modal-root");
     const open = $(".overlay", root);
+    if (!S.modal && S.open && S.ov) S.modal = { view: tunnelView, passive: true, wide: true, tunnel: true };
+    document.documentElement.classList.toggle("sheet-open", !!S.modal);
     if (!S.modal) {
       // Leave the way it came, quickly; then drop it.
       if (open && !open.classList.contains("closing")) {
         open.classList.add("closing");
-        setTimeout(() => { if (!S.modal) root.textContent = ""; }, reduceMotion ? 0 : 140);
+        setTimeout(() => { if (!S.modal) root.textContent = ""; }, reduceMotion ? 0 : phone() ? 220 : 140);
       }
       return;
     }
     if (open && open.classList.contains("closing")) root.textContent = "";
-    const first = !$(".overlay", root);
-    morph(root, part(html`<div class="overlay" data-act="close-overlay"><div class="modal ${S.modal.wide ? "wide" : ""}" role="dialog" aria-modal="true">${S.modal.view()}</div></div>`));
+    const first = !$(".overlay", root), other = S.modalShown !== S.modal.view;
+    S.modalShown = S.modal.view;
+    morph(root, part(html`<div class="overlay" data-act="close-overlay"><div class="modal ${S.modal.wide ? "wide" : ""}" role="dialog" aria-modal="true" tabindex="-1">${S.modal.view()}</div></div>`));
     markSensitive(root);
     wireCharts();
-    if (first) { const f = $(".modal input, .modal select, .modal button.primary"); if (f) f.focus(); }
+    if (other && !first) { const b = $(".modal .body"); if (b) b.scrollTop = 0; }
+    // On a phone a focused field would bring the keyboard up over the sheet.
+    if (first) { const f = (!phone() && !S.modal.tunnel && $(".modal input, .modal select, .modal button.primary")) || $(".modal"); if (f) f.focus({ preventScroll: true }); }
   }
   const openModal = (view, opts = {}) => { S.modal = Object.assign({ view }, opts); drawModal(); };
-  const closeModal = () => { S.modal = null; S.wiz = null; drawModal(); draw(); };
-  const modalHead = (title, extra = "") => html`<header><h3>${title}</h3>${extra}<button class="btn sm ghost icon" data-act="close" style="margin-inline-start:${extra ? "0" : "auto"}" aria-label="بستن">${I.x(16)}</button></header>`;
+  const closeModal = () => {
+    if (S.modal && S.modal.tunnel) { delete S.tset[S.open]; S.open = null; S.edit = false; }
+    S.modal = null; S.wiz = null; drawModal(); draw();
+  };
+
+  // On a phone a window is a sheet: pulled down from its header, or from its
+  // content once that is scrolled to the top, it follows the finger and
+  // closes when let go far or fast enough.
+  (() => {
+    let d = null;
+    const scrolled = (el, sheet) => { for (; el && el !== sheet; el = el.parentElement) if (el.scrollTop > 0) return true; return false; };
+    document.addEventListener("touchstart", (e) => {
+      d = null;
+      const sheet = e.target.closest && e.target.closest(".modal");
+      if (!sheet || !phone() || e.touches.length !== 1 || sheet.parentElement.classList.contains("closing")) return;
+      if (e.target.closest('input[type="range"], textarea, .sm-grip')) return;
+      const p = e.touches[0];
+      d = { sheet, el: e.target, x: p.clientX, y: p.clientY, on: false, off: 0, hist: [] };
+    }, { passive: true });
+    document.addEventListener("touchmove", (e) => {
+      if (!d) return;
+      const p = e.touches[0], dx = p.clientX - d.x, dy = p.clientY - d.y;
+      if (!d.on) {
+        if (!dx && !dy) return;
+        if (e.touches.length > 1 || dy <= 0 || Math.abs(dx) > dy || scrolled(d.el, d.sheet) || !e.cancelable) { d = null; return; }
+        d.on = true; S.sheetDrag = true;
+        d.sheet.style.animation = "none"; d.sheet.style.transition = "none";
+      }
+      if (e.cancelable) e.preventDefault();
+      d.off = Math.max(0, dy);
+      d.hist.push([e.timeStamp, d.off]); if (d.hist.length > 5) d.hist.shift();
+      d.sheet.style.transform = `translateY(${d.off}px)`;
+    }, { passive: false });
+    const end = (e) => {
+      if (!d) return;
+      const x = d, sheet = x.sheet; d = null;
+      if (!x.on) return;
+      const [t0, o0] = x.hist[0], [t1, o1] = x.hist[x.hist.length - 1];
+      const v = t1 > t0 && e.timeStamp - t1 < 80 ? (o1 - o0) / (t1 - t0) : 0; // px per ms
+      const h = sheet.offsetHeight, away = e.type === "touchend" && x.off + v * 180 > Math.min(h * 0.35, 240);
+      const time = reduceMotion ? 0 : 220;
+      sheet.style.transition = `transform ${time}ms cubic-bezier(0.32, 0.72, 0, 1)`;
+      sheet.style.transform = away ? `translateY(${h}px)` : "translateY(0)";
+      if (away) sheet.parentElement.style.background = "transparent";
+      setTimeout(() => {
+        S.sheetDrag = false;
+        if (away) { $("#modal-root").textContent = ""; closeModal(); }
+        else { sheet.style.transition = ""; sheet.style.transform = ""; }
+      }, time);
+    };
+    document.addEventListener("touchend", end);
+    document.addEventListener("touchcancel", end);
+  })();
+
+  const modalHead = (title, extra = "") => html`<header><h3>${title}</h3>${extra}<button class="btn sm ghost icon" data-act="close" style="margin-inline-start:auto" aria-label="بستن">${I.x(16)}</button></header>`;
 
   function setupView(s, intro) {
     const where = `${s.peer} (${s.address})`;
@@ -4475,12 +4573,35 @@
       }
       const ch = await api("POST", "tunnels", wizRequest(w, peerName));
       S.modal = null; S.wiz = null;
+      const had = new Set(((S.ov && S.ov.tunnels) || []).map((t) => t.name));
       await refresh();
       location.hash = "#/tunnels";
       reportChange(ch, "تانل ساخته شد");
+      const made = visible().find((t) => !had.has(t.name) && !t.managed && t.peer === peerName);
+      if (made && !S.modal && !(ch.errors || []).length && (peer(peerName) || {}).paired) trafficCheck(made.name);
     } catch (e) {
       w.busy = false; drawModal(); toast(e.message, "bad");
     }
+  }
+
+  // A new tunnel is tried with real traffic at once: one that answers pings
+  // can still stop within a second of data.
+  async function trafficCheck(name) {
+    const c = S.tcheck = { name, busy: true };
+    openModal(trafficView);
+    try { c.res = await api("POST", `tunnels/${encodeURIComponent(name)}/traffic`); } catch (e) { c.err = errText(e.message); }
+    c.busy = false;
+    if (S.tcheck === c && S.modal && S.modal.view === trafficView) drawModal();
+  }
+  function trafficView() {
+    const c = S.tcheck, r = c.res, t = tunnel(c.name), slow = r && Math.min(r.up_bps, r.down_bps) < 2e6;
+    return html`${modalHead("تست ترافیک واقعی")}
+      <div class="body"><p class="muted" style="margin:0"><bdi>${t ? tname(t) : c.name}</bdi>${t ? html` · ${kindTitle(t)}` : ""}</p>
+        ${c.busy ? html`<div class="note" role="status">چند ثانیه داده‌ی واقعی در هر دو جهت از تانل رد می‌شود… تا یک دقیقه طول می‌کشد. بستن این پنجره به تانل کاری ندارد.</div>`
+        : c.err ? html`<div class="note bad" role="status"><b>ترافیک رد نشد.</b> ${c.err}</div>`
+        : html`<div class="note ${slow ? "warn" : ""}" role="status"><b>${slow ? "ترافیک رد می‌شود ولی خیلی کند." : "ترافیک واقعی رد می‌شود."}</b>
+          پینگ <span class="ltr">${ms(r.ping_ms)}</span> · ارسال <span class="ltr">${fmtRate(r.up_bps)}</span> · دریافت <span class="ltr">${fmtRate(r.down_bps)}</span>${slow ? " · نوع یا پورت دیگری را هم امتحان کنید." : ""}</div>`}</div>
+      <footer><span class="grow"></span>${c.busy ? "" : html`<button class="btn ghost" data-act="traffic-again">دوباره تست کن</button>`}<button class="btn primary" data-act="close">بستن</button></footer>`;
   }
 
   function addServerView() {
@@ -4654,7 +4775,7 @@
       const sp = x.down || x.up ? `${fmtRate(Math.min(x.down || x.up, x.up || x.down))}` : "";
       return html`<li class="sm-row ${n === g.active ? "on" : ""}" ${own ? raw(`draggable="true" data-drag="${esc(n)}"`) : ""} data-key="smr-${n}">
         ${own ? html`<span class="sm-grip" aria-hidden="true">⋮⋮</span>` : ""}<span class="sm-rank">${i + 1}</span>
-        <div class="sm-who"><b>${tn ? kindTitle(tn) : n}</b><small class="faint ltr">${n}${x.test ? " · " + x.test : ""}</small></div>
+        <div class="sm-who">${tn ? html`<button type="button" class="linklike" data-act="open-tunnel" data-name="${n}" title="جزئیات این تانل">${kindTitle(tn)}</button>` : html`<b>${n}</b>`}<small class="faint ltr">${n}${x.test ? " · " + x.test : ""}</small></div>
         <span class="role ${n === g.active ? "act" : "bk"}">${n === g.active ? "فعال" : "رزرو"}</span>
         ${g.pinned === n ? html`<span class="tag">قفل</span>` : ""}
         <span class="sm-num ${st}">${!x.probed ? "…" : x.answers ? ms(x.ping_ms) : "جواب نمی‌دهد"}</span>
@@ -4666,7 +4787,7 @@
     };
     const banned = Object.entries(g.banned || {});
     return html`${modalHead(html`${I.bolt(16)} ${g.label || g.name}`, html`<span class="tag">${smartProfile(g.profile)}</span>${g.dup ? html`<span class="tag" title="هر بسته‌ی کوچک UDP (بازی، تماس) هم‌زمان از عضو فعال و یک رزرو می‌رود">ارسال دوتایی</span>` : ""}`)}<div class="body stack">
-      <div class="help">IP ثابت این سرور <span class="ltr">${g.addr}</span> و سرور مقابل <span class="ltr">${g.far_addr}</span>. هر عضو جدا پروب می‌شود؛ اگر عضو فعال ${g.profile === "gaming" ? "حدود ۱ ثانیه" : "حدود ۳ ثانیه"} جواب ندهد، ترافیک روی اولین رزرو سالم می‌رود.</div>
+      <dl class="tc-facts"><dt>IP ثابت این سرور</dt><dd class="ltr">${g.addr}</dd><dt>IP ثابت سرور مقابل</dt><dd class="ltr">${g.far_addr}</dd><dt>رفتن روی رزرو</dt><dd>${g.profile === "gaming" ? "بعد از حدود ۱ ثانیه قطعی" : "بعد از حدود ۳ ثانیه قطعی"}</dd></dl>
       ${own ? html`<div class="help">ترتیب اولویت: بکشید یا با فلش‌ها جابه‌جا کنید.${g.manual ? " ترتیب دستی است؛ تست‌ها فقط پیشنهاد می‌دهند." : ""}</div>` : html`<div class="help">این تانل هوشمند را ${g.master || "سرور اصلی"} ساخته و آنجا تغییر می‌کند.</div>`}
       <ol class="sm-list" data-drop="${g.name}">${m.order.map(row)}</ol>
       ${changed ? html`<div class="row"><span class="grow"></span><button class="btn ghost sm" data-act="smart-order-reset">برگرداندن</button><button class="btn primary sm" data-act="smart-order-save" data-name="${g.name}">ذخیره‌ی ترتیب</button></div>` : ""}
@@ -4771,6 +4892,7 @@
       const only = S.speed.only.filter((x) => x !== t.value);
       S.speed.only = t.checked ? only.concat(t.value) : only;
     }
+    if (t.dataset.act === "sec-pick") { actions.sec({ dataset: { sec: t.value } }); return; }
     if (t.dataset.act === "st-subject") { S.st.subject = t.value; draw(); }
     if (t.dataset.act === "nx-kind") {
       const f = S.nx.form, auto = (k) => (NX_KINDS.find((x) => x[0] === k) || [k, k])[1];
@@ -4907,6 +5029,7 @@
     async logout() { S.menu = false; await api("POST", "logout").catch(() => {}); S.authed = false; S.ov = null; draw(); },
     copy(el) { copy(el.dataset.text); },
     close() { closeModal(); },
+    "traffic-again"() { trafficCheck(S.tcheck.name); },
     privacy() { S.priv = !S.priv; store("nt-priv", S.priv ? "1" : "0"); document.documentElement.classList.toggle("private", S.priv); draw(); },
     "ping-open"(el) { S.pm = { name: el.dataset.name, range: S.tpr || "24h" }; openModal(pingView, { passive: true, wide: true }); },
     "pm-range"(el) { S.pm.range = el.dataset.range; drawModal(); },
@@ -4971,6 +5094,7 @@
       if (el.closest(".modal")) drawModal(); else { S.edit = el.dataset.path.startsWith("tset") || el.dataset.path.startsWith("defs") ? true : S.edit; draw(); }
     },
     drawer(el) {
+      if (S.modal) { S.open = null; S.modal = null; }
       S.drawerEnter = !S.drawer;
       S.drawer = el.dataset.type === "dest" ? { type: "dest", key: el.dataset.key } : { type: "tunnel", name: el.dataset.name };
       draw(); const c = $(".drawer .btn"); if (c) c.focus();
@@ -4986,11 +5110,9 @@
       if (type === "tunnel") refreshTraffic().then(() => { if (S.drawer) draw(); });
     },
     "drawer-close"() { S.drawer = null; draw(); },
-    "open-tunnel"(el) { S.drawer = null; S.open = el.dataset.name; location.hash = "#/tunnels"; draw(); },
-    "toggle-tunnel"(el) {
-      const n = el.dataset.name; S.open = S.open === n ? null : n; if (S.open !== n) delete S.tset[n]; S.edit = false; draw();
-      const d = S.open && $(".tdetail");
-      if (d) d.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+    "open-tunnel"(el) {
+      const n = el.dataset.name; if (S.open !== n) delete S.tset[n];
+      S.drawer = null; S.modal = null; S.open = n; S.edit = false; draw();
     },
     dtab(el) { S.dtab[el.dataset.name] = el.dataset.tab; if (el.dataset.tab === "events") delete S.ev[el.dataset.name]; if (el.dataset.tab === "nightly") delete S.night[el.dataset.name]; draw(); },
     tpr(el) { S.tpr = el.dataset.range; store("nt-tpr", S.tpr); draw(); },
@@ -4998,7 +5120,7 @@
     async mtu(el) {
       const n = el.dataset.name;
       toast("در حال اندازه‌گیری مسیر؛ تا یک دقیقه طول می‌کشد…");
-      try { S.mtu[n] = await api("POST", `tunnels/${encodeURIComponent(n)}/mtu`); S.open = n; S.drawer = null; location.hash = "#/tunnels"; await refresh(); draw(); }
+      try { S.mtu[n] = await api("POST", `tunnels/${encodeURIComponent(n)}/mtu`); S.modal = null; S.open = n; S.drawer = null; await refresh(); draw(); }
       catch (e) { toast(e.message, "bad"); }
     },
     wizard(el) { if (S.menu) closeMenu(true); openWizard(el.dataset.peer ? { peer: el.dataset.peer, mode: el.dataset.mode || "", port: el.dataset.port || "" } : {}); if (el.dataset.gaming) applyGaming(Object.assign(S.wiz, { gaming: true, mode: el.dataset.mode || S.wiz.mode })); if (el.dataset.peer && !el.dataset.mode) S.wiz.mode = "6to4"; S.drawer = null; drawModal(); },
@@ -5215,7 +5337,7 @@
       openModal(() => confirmView("حذف تانل", html`تانل <b>${tlabel(n)}</b> با لایه‌های زیرین و فورواردهایش، روی هر دو سرور حذف شود؟${note}`, "del-tunnel-go", { name: n }, "حذف تانل"));
     },
     async "del-tunnel-go"(el) {
-      try { const ch = await api("DELETE", "tunnels/" + encodeURIComponent(el.dataset.name)); closeModal(); S.open = null; S.drawer = null; await refresh(); reportChange(ch, "تانل حذف شد"); }
+      try { const ch = await api("DELETE", "tunnels/" + encodeURIComponent(el.dataset.name)); S.open = null; closeModal(); S.drawer = null; await refresh(); reportChange(ch, "تانل حذف شد"); }
       catch (e) { toast(e.message, "bad"); }
     },
     "del-server"(el) { openModal(() => confirmView("حذف سرور", html`سرور <b>${pname(el.dataset.name)}</b> و تانل‌های این سرور به آن حذف شوند؟ همین تانل‌ها روی خود آن سرور هم حذف می‌شوند.`, "del-server-go", { name: el.dataset.name }, "حذف سرور")); },
@@ -5244,7 +5366,7 @@
     },
     "drop-tunnel"(el) { openModal(() => confirmView("حذف فقط از این سرور", html`تانل <b>${tlabel(el.dataset.name)}</b> فقط روی همین سرور حذف شود؟ سرور اصلی دوباره آن را نمی‌سازد تا خودش آن را بازگرداند یا حذف کند.`, "drop-tunnel-go", { name: el.dataset.name }, "حذف از این سرور")); },
     async "drop-tunnel-go"(el) {
-      try { const ch = await api("POST", `tunnels/${encodeURIComponent(el.dataset.name)}/drop`); closeModal(); await refresh(); reportChange(ch, "تانل از این سرور حذف شد"); }
+      try { const ch = await api("POST", `tunnels/${encodeURIComponent(el.dataset.name)}/drop`); S.open = null; closeModal(); await refresh(); reportChange(ch, "تانل از این سرور حذف شد"); }
       catch (e) { toast(e.message, "bad"); }
     },
     async "restore-tunnel"(el) {
@@ -5470,6 +5592,7 @@
   window.addEventListener("hashchange", () => {
     S.route = location.hash.slice(2) || "dashboard";
     S.edit = false; S.drawer = null; S.defs = null;
+    S.open = null; if (S.modal && S.modal.tunnel) S.modal = null;
     if (S.route === "settings") S.system = null;
     if (S.route === "neoexit") nxLoad();
     draw(); window.scrollTo(0, 0);

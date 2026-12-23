@@ -223,6 +223,17 @@ func (s *Server) routes(m *http.ServeMux) {
 		name := r.PathValue("name")
 		s.change(w, r, "tunnel "+name+" on/off and limits", func() (manage.Change, error) { return b.SetLimits(name, req) })
 	}))
+	m.HandleFunc("POST /api/tunnels/{name}/traffic", s.authed(func(w http.ResponseWriter, r *http.Request) {
+		if s.jobs.running() || !s.checking.TryLock() {
+			fail(w, http.StatusConflict, "یک تست دیگر در حال اجراست؛ چند ثانیه بعد دوباره امتحان کنید")
+			return
+		}
+		defer s.checking.Unlock()
+		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+		defer cancel()
+		res, err := b.TryTraffic(ctx, r.PathValue("name"))
+		reply(w, res, err)
+	}))
 	m.HandleFunc("POST /api/tunnels/{name}/mtu", s.authed(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()

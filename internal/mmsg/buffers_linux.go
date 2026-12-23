@@ -31,3 +31,16 @@ func SetBuffers(sc syscall.Conn, n int) error {
 		}
 	})
 }
+
+// AllowFragments lets routers cut an IPv4 socket's datagrams up when the
+// path takes less than they need, instead of dropping them: a tunnel whose
+// MTU can't be smaller (IPv6 inside needs 1280) would pass pings only.
+func AllowFragments(sc syscall.Conn) error {
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	return rc.Control(func(fd uintptr) {
+		unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_DONT)
+	})
+}

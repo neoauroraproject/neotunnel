@@ -16,7 +16,8 @@ package obfs
 //
 // Each segment's payload is a 2-byte length and the datagram: when the
 // network card merges segments in a row (GRO), the datagrams still come
-// apart. Side 0 opens the connection; side 1 answers.
+// apart. Side 0 opens the connection; side 1 answers. A datagram that is
+// larger than the path takes goes in two segments (see split).
 
 import (
 	"crypto/rand"
@@ -24,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/bits"
 	"net"
 	"net/netip"
 	"os"
@@ -46,13 +48,26 @@ const (
 	// fakeHdr is a data segment's TCP header: 20 bytes and a timestamp
 	// option (NOP, NOP, kind 8 length 10).
 	fakeHdr = 32
-	// fakeWindow is the window every segment advertises (scaled by 2^7).
-	fakeWindow = 1024
+	// fakeWindow is the window every segment advertises, scaled by
+	// 2^fakeScale: 256 MB. A stateful firewall on the way drops what goes
+	// past the window, and nothing here holds the sender back, so it must
+	// be more than any path has in flight (with 128 KB a tunnel answered
+	// pings and stopped within a second of real traffic).
+	fakeWindow = 65535
+	fakeScale  = 12
+	// ackEvery is how many bytes, and ackAfter how long, received data goes
+	// unacknowledged when no data of ours carries the number back: the same
+	// firewalls move the window on with it.
+	ackEvery = 64 << 10
+	ackAfter = 500 // ms
 	// synEvery is how often an unanswered SYN is sent again; a connection
 	// that heard nothing for rehandshake is opened again (a middlebox may
 	// have forgotten it).
 	synEvery    = time.Second
 	rehandshake = 60 * time.Second
+	// unanswered is how long we send without hearing anything before the
+	// connection is opened again.
+	unanswered = 10 * time.Second
 	// fakeWarnAfter is how long the opener waits for a SYN-ACK before the
 	// log says nothing answers.
 	fakeWarnAfter = 15 * time.Second
@@ -78,6 +93,9 @@ type fakeTCP struct {
 	tsEcr  atomic.Uint32 // the far end's last timestamp
 	est    atomic.Bool   // the handshake is done
 	lastRx atomic.Int64  // unix nanos of the last segment from the far end
+	acked  atomic.Uint32 // the last number we acknowledged
+	ackAt  atomic.Uint32 // when (tsNow)
+	unans  atomic.Uint32 // the first segment sent since we last heard (tsNow; 0 = none)
 
 	mu       sync.Mutex
 	iss      uint32
@@ -87,9 +105,36 @@ type fakeTCP struct {
 	lastLog  time.Time // the last handshake the log noted (side 1)
 	ctl      []byte    // a control segment being built (under mu)
 
+	// segMax is the longest segment the path takes, once the far end has
+	// answered a probe (0 = not known, and it may not know halves).
+	segMax atomic.Int32
+	partID atomic.Uint32
+	parts  [16]half // first halves waiting for the second (inbound only)
+
+	gso   *fakeGSO // sends runs of segments as one packet (nil: can't)
+	noGSO bool     // it failed (outbound only)
+	out   [][]byte // segments going out one by one (outbound only)
+	hop   atomic.Pointer[fakeHop]
+
 	done chan struct{}
 	wg   sync.WaitGroup
 }
+
+// half is one of the two parts of a datagram.
+type half struct {
+	id    uint16
+	first bool
+	b     []byte
+}
+
+const (
+	// A segment's length word has partFlag set when it carries half a
+	// datagram, and partLast on the second; an id(2) follows it.
+	partFlag = 0x8000
+	partLast = 0x4000
+	partLen  = 0x3fff
+	partHdr  = 4
+)
 
 // newFakeTCP opens the sockets of a carrier on port to peer's address.
 func newFakeTCP(name string, port uint16, client bool, peer *atomic.Pointer[netip.AddrPort]) (*fakeTCP, error) {
@@ -111,6 +156,7 @@ func newFakeTCP(name string, port uint16, client bool, peer *atomic.Pointer[neti
 	rand.Read(b[:])
 	f.iss = binary.BigEndian.Uint32(b[:])
 	f.sndNxt.Store(f.iss + 1)
+	f.openGSO()
 	if client {
 		f.wg.Add(1)
 		go f.opener()
@@ -159,6 +205,14 @@ func (f *fakeTCP) openTX() error {
 		}
 	} else if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: f.local.As4()}); err != nil {
 		return fail(fmt.Errorf("bind %s: %w", f.local, err))
+	}
+	// Never in fragments, which the far end's packet socket doesn't put
+	// together (nor do many firewalls): the link finds the size that fits
+	// (see pathprobe.go) instead of relying on ICMP, which is often blocked.
+	if f.v6 {
+		unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_PROBE)
+	} else {
+		unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_PROBE)
 	}
 	f.txf = os.NewFile(uintptr(fd), "faketcp-tx")
 	mmsg.SetBuffers(f.txf, mmsg.SocketBuffer)
@@ -279,6 +333,9 @@ func (f *fakeTCP) opener() {
 		if f.est.Load() && quiet && time.Since(f.lastSyn) > rehandshake {
 			f.est.Store(false)
 		}
+		if u := f.unans.Load(); f.est.Load() && u != 0 && tsNow()-u > uint32(unanswered.Milliseconds()) && time.Since(f.lastSyn) > unanswered {
+			f.est.Store(false)
+		}
 		if !f.est.Load() && f.waitFrom.IsZero() {
 			f.waitFrom = time.Now()
 		}
@@ -306,7 +363,23 @@ func tsNow() uint32 { return uint32(time.Now().UnixMilli()) }
 
 // sendCtl sends a segment without payload (f.mu held).
 func (f *fakeTCP) sendCtl(flags byte, seq, ack uint32, to netip.AddrPort) {
-	f.writeOne(f.ctlSegment(flags, seq, ack, to), to)
+	f.send(f.ctlSegment(flags, seq, ack, to), to)
+	if flags&tcpFlagACK != 0 {
+		f.acked.Store(ack)
+		f.ackAt.Store(tsNow())
+	}
+}
+
+// acknowledge sends an empty acknowledgement when much, or old, data from
+// the far end has had none: the link calls it after each receive.
+func (f *fakeTCP) acknowledge(to netip.AddrPort) {
+	n := f.rcvNxt.Load() - f.acked.Load()
+	if n == 0 || !f.est.Load() || n < ackEvery && tsNow()-f.ackAt.Load() < ackAfter {
+		return
+	}
+	f.mu.Lock()
+	f.sendCtl(tcpFlagACK, f.sndNxt.Load(), f.rcvNxt.Load(), to)
+	f.mu.Unlock()
 }
 
 // ctlSegment builds a segment without payload in f.ctl: a SYN or SYN-ACK
@@ -315,8 +388,8 @@ func (f *fakeTCP) ctlSegment(flags byte, seq, ack uint32, to netip.AddrPort) []b
 	b := f.ctl[:0]
 	opts := []byte{1, 1, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0} // NOP NOP TS
 	if flags&tcpFlagSYN != 0 {
-		// MSS 1460, SACK permitted, timestamps, NOP, window scale 7.
-		opts = []byte{2, 4, 0x05, 0xb4, 4, 2, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 3, 7}
+		// MSS 1460, SACK permitted, timestamps, NOP, window scale.
+		opts = []byte{2, 4, 0x05, 0xb4, 4, 2, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 3, fakeScale}
 	}
 	hl := 20 + len(opts)
 	b = b[:hl]
@@ -350,20 +423,78 @@ func (f *fakeTCP) header(b []byte, hl int, flags byte, seq, ack uint32, dport ui
 	b[16], b[17], b[18], b[19] = 0, 0, 0, 0
 }
 
-// frame writes the header of a data segment in front of the n-byte
-// datagram at b[fakeHdr+2:] and returns the segment.
-func (f *fakeTCP) frame(b []byte, n int, to netip.AddrPort) []byte {
-	l := 2 + n
-	seq := f.sndNxt.Add(uint32(l)) - uint32(l)
-	f.header(b, fakeHdr, tcpFlagPSH|tcpFlagACK, seq, f.rcvNxt.Load(), to.Port())
+// frame numbers a data segment for the n-byte datagram at b[fakeHdr+2:] and
+// returns it. The rest of its header is written when it is sent (see
+// finish), as segments sent together share one.
+func (f *fakeTCP) frame(b []byte, n int) []byte {
+	l := uint32(2 + n)
+	if f.tooLong(fakeHdr + 2 + n) {
+		l = uint32(2*partHdr + n) // what its halves take up; see split
+	}
+	binary.BigEndian.PutUint32(b[4:], f.sndNxt.Add(l)-l)
+	binary.BigEndian.PutUint16(b[fakeHdr:], uint16(n))
+	return b[:fakeHdr+2+n]
+}
+
+// finish writes the header of a segment made by frame.
+func (f *fakeTCP) finish(seg []byte, to netip.AddrPort) {
+	f.fill(seg, binary.BigEndian.Uint32(seg[4:]), to)
+	f.checksum(seg, to.Addr())
+}
+
+// fill writes a data segment's header, and notes what it acknowledges.
+func (f *fakeTCP) fill(b []byte, seq uint32, to netip.AddrPort) {
+	ack, now := f.rcvNxt.Load(), tsNow()
+	f.header(b, fakeHdr, tcpFlagPSH|tcpFlagACK, seq, ack, to.Port())
+	if f.acked.Load() != ack {
+		f.acked.Store(ack)
+		f.ackAt.Store(now)
+	}
+	if f.unans.Load() == 0 {
+		f.unans.Store(max(now, 1))
+	}
 	o := b[20:fakeHdr]
 	o[0], o[1], o[2], o[3] = 1, 1, 8, 10
-	binary.BigEndian.PutUint32(o[4:], tsNow())
+	binary.BigEndian.PutUint32(o[4:], now)
 	binary.BigEndian.PutUint32(o[8:], f.tsEcr.Load())
-	binary.BigEndian.PutUint16(b[fakeHdr:], uint16(n))
-	seg := b[:fakeHdr+l]
-	f.checksum(seg, to.Addr())
-	return seg
+}
+
+func (f *fakeTCP) tooLong(n int) bool { m := int(f.segMax.Load()); return m > 0 && n > m }
+
+// split makes the two segments of a datagram frame found too long.
+func (f *fakeTCP) split(seg []byte, to netip.AddrPort) (a, b []byte) {
+	d, seq := seg[fakeHdr+2:], binary.BigEndian.Uint32(seg[4:])
+	id := uint16(f.partID.Add(1))
+	make1 := func(d []byte, seq uint32, flags uint16) []byte {
+		s := make([]byte, fakeHdr+partHdr+len(d))
+		f.fill(s, seq, to)
+		binary.BigEndian.PutUint16(s[fakeHdr:], flags|uint16(len(d)))
+		binary.BigEndian.PutUint16(s[fakeHdr+2:], id)
+		copy(s[fakeHdr+partHdr:], d)
+		f.checksum(s, to.Addr())
+		return s
+	}
+	h := (len(d) + 1) / 2
+	return make1(d[:h], seq, partFlag), make1(d[h:], seq+uint32(partHdr+h), partFlag|partLast)
+}
+
+// join keeps one half of a datagram, or returns it whole when the other is
+// there (in a buffer of its own: the link keeps packets until the end of
+// the batch).
+func (f *fakeTCP) join(id uint16, first bool, d []byte) []byte {
+	p := &f.parts[id%uint16(len(f.parts))]
+	if p.id != id || p.first == first || len(p.b) == 0 {
+		p.id, p.first, p.b = id, first, append(p.b[:0], d...)
+		return nil
+	}
+	whole := make([]byte, 0, len(d)+len(p.b))
+	if first {
+		whole = append(append(whole, d...), p.b...)
+	} else {
+		whole = append(append(whole, p.b...), d...)
+	}
+	p.b = p.b[:0]
+	return whole
 }
 
 // checksum fills in an IPv4 segment's checksum (the kernel does IPv6's).
@@ -375,29 +506,38 @@ func (f *fakeTCP) checksum(seg []byte, dst netip.Addr) {
 	sum := uint64(binary.BigEndian.Uint16(s[0:])) + uint64(binary.BigEndian.Uint16(s[2:])) +
 		uint64(binary.BigEndian.Uint16(d[0:])) + uint64(binary.BigEndian.Uint16(d[2:])) +
 		unix.IPPROTO_TCP + uint64(len(seg))
-	sum += sum16(seg)
+	sum += uint64(sum16(seg))
 	for sum>>16 != 0 {
 		sum = sum&0xffff + sum>>16
 	}
 	binary.BigEndian.PutUint16(seg[16:], ^uint16(sum))
 }
 
-// sum16 adds b up as big-endian 16-bit words, eight bytes at a time.
-func sum16(b []byte) uint64 {
-	var sum uint64
+// sum16 is the ones' complement sum of b as big-endian 16-bit words, not
+// inverted. It adds 32 bytes a turn with the carries kept, in the machine's
+// byte order: the sum of swapped words is the swapped sum (RFC 1071).
+func sum16(b []byte) uint16 {
+	var sum, c uint64
+	for len(b) >= 32 {
+		sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(b[0:8]), c)
+		sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(b[8:16]), c)
+		sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(b[16:24]), c)
+		sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(b[24:32]), c)
+		b = b[32:]
+	}
 	for len(b) >= 8 {
-		v := binary.BigEndian.Uint64(b)
-		sum += v>>48 + v>>32&0xffff + v>>16&0xffff + v&0xffff
+		sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(b), c)
 		b = b[8:]
 	}
-	for len(b) >= 2 {
-		sum += uint64(binary.BigEndian.Uint16(b))
-		b = b[2:]
+	var last [8]byte
+	copy(last[:], b)
+	sum, c = bits.Add64(sum, binary.LittleEndian.Uint64(last[:]), c)
+	sum, c = bits.Add64(sum, 0, c)
+	sum += c
+	for sum>>16 != 0 {
+		sum = sum&0xffff + sum>>16
 	}
-	if len(b) == 1 {
-		sum += uint64(b[0]) << 8
-	}
-	return sum
+	return bits.ReverseBytes16(uint16(sum))
 }
 
 func (f *fakeTCP) dst(to netip.AddrPort) netip.AddrPort {
@@ -408,13 +548,53 @@ func (f *fakeTCP) dst(to netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a, 0) // a raw socket's port must be 0
 }
 
-// write sends segments made by frame (outbound only).
+// write sends segments made by frame (outbound only): runs of them as one
+// packet where that works, the rest in one system call.
 func (f *fakeTCP) write(segs [][]byte, to netip.AddrPort) error {
-	return f.tx.Write(segs, f.dst(to), f.v6)
+	out := f.out[:0]
+	for len(segs) > 0 {
+		s := segs[0]
+		if f.tooLong(len(s)) {
+			a, b := f.split(s, to)
+			out, segs = append(out, a, b), segs[1:]
+			continue
+		}
+		n := f.run(segs)
+		if n > 1 {
+			if len(out) > 0 { // in order
+				f.tx.Write(out, f.dst(to), f.v6)
+				out = out[:0]
+			}
+			if f.tryGSO(segs[:n], to) {
+				segs = segs[n:]
+				continue
+			}
+		}
+		for _, s := range segs[:n] {
+			f.finish(s, to)
+			out = append(out, s)
+		}
+		segs = segs[n:]
+	}
+	f.out = out
+	if len(out) == 0 {
+		return nil
+	}
+	return f.tx.Write(out, f.dst(to), f.v6)
 }
 
-// writeOne sends one segment; safe from any goroutine.
+// writeOne sends one segment made by frame; safe from any goroutine.
 func (f *fakeTCP) writeOne(seg []byte, to netip.AddrPort) error {
+	if f.tooLong(len(seg)) {
+		a, b := f.split(seg, to)
+		f.send(a, to)
+		return f.send(b, to)
+	}
+	f.finish(seg, to)
+	return f.send(seg, to)
+}
+
+func (f *fakeTCP) send(seg []byte, to netip.AddrPort) error {
 	var sa unix.Sockaddr
 	if f.v6 {
 		sa = &unix.SockaddrInet6{Addr: to.Addr().As16()}
@@ -475,11 +655,24 @@ func (f *fakeTCP) datagrams(pkt []byte, each func(d []byte, from netip.AddrPort)
 	from := netip.AddrPortFrom(src, binary.BigEndian.Uint16(seg[0:]))
 	flags := seg[13]
 	seq, ack := binary.BigEndian.Uint32(seg[4:]), binary.BigEndian.Uint32(seg[8:])
+	if flags&tcpFlagRST != 0 {
+		// A firewall on the way (or the far server's kernel) closed the
+		// connection and lets nothing more of it through: open it again.
+		if d := int32(seq - f.rcvNxt.Load()); f.client && d > -ackEvery && d < 1<<20 {
+			f.mu.Lock()
+			if f.est.Load() && time.Since(f.lastSyn) > unanswered {
+				f.est.Store(false)
+			}
+			f.mu.Unlock()
+		}
+		return true
+	}
 	f.options(seg[20:hl])
 	f.lastRx.Store(time.Now().UnixNano())
+	if f.unans.Load() != 0 {
+		f.unans.Store(0)
+	}
 	switch {
-	case flags&tcpFlagRST != 0:
-		return true // a middlebox's, or a forgetful far end's: ignored
 	case flags&tcpFlagSYN != 0 && flags&tcpFlagACK == 0:
 		// The far end opens (again): answer it, and start our numbers over.
 		f.mu.Lock()
@@ -514,8 +707,13 @@ func (f *fakeTCP) datagrams(pkt []byte, each func(d []byte, from netip.AddrPort)
 	p := seg[hl:]
 	if !f.client && !f.est.Load() {
 		// Data on a connection we lost (this end restarted): carry on with
-		// it, rather than wait for the far end to open again.
+		// it, rather than wait for the far end to open again. Our numbers
+		// go on where the far end has them: a firewall on the way drops any
+		// others.
 		f.rcvNxt.Store(seq)
+		if flags&tcpFlagACK != 0 {
+			f.sndNxt.Store(ack)
+		}
 		f.est.Store(true)
 	}
 	if len(p) > 0 {
@@ -525,6 +723,18 @@ func (f *fakeTCP) datagrams(pkt []byte, each func(d []byte, from netip.AddrPort)
 	}
 	for len(p) >= 2 {
 		n := int(binary.BigEndian.Uint16(p))
+		if n&partFlag != 0 {
+			first := n&partLast == 0
+			n &= partLen
+			if n == 0 || partHdr+n > len(p) {
+				return false
+			}
+			if d := f.join(binary.BigEndian.Uint16(p[2:]), first, p[partHdr:partHdr+n]); d != nil {
+				each(d, from)
+			}
+			p = p[partHdr+n:]
+			continue
+		}
 		if n == 0 || 2+n > len(p) {
 			return false
 		}
@@ -554,6 +764,25 @@ func (f *fakeTCP) options(o []byte) {
 	}
 }
 
+// setPath notes the largest IP packet the path takes.
+func (f *fakeTCP) setPath(mtu int) {
+	if f.v6 {
+		mtu -= 20
+	}
+	f.segMax.Store(int32(mtu - 20))
+}
+
+// sendProbe sends the n-byte datagram at b[FakeTCPOverhead:] in one
+// segment, however long.
+func (f *fakeTCP) sendProbe(b []byte, n int, to netip.AddrPort) {
+	l := uint32(2 + n)
+	f.fill(b, f.sndNxt.Add(l)-l, to)
+	binary.BigEndian.PutUint16(b[fakeHdr:], uint16(n))
+	seg := b[:fakeHdr+2+n]
+	f.checksum(seg, to.Addr())
+	f.send(seg, to)
+}
+
 func (f *fakeTCP) Close() {
 	select {
 	case <-f.done:
@@ -563,5 +792,8 @@ func (f *fakeTCP) Close() {
 	close(f.done)
 	f.rxf.Close()
 	f.txf.Close()
+	if f.gso != nil {
+		f.gso.f.Close()
+	}
 	f.wg.Wait()
 }

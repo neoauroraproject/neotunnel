@@ -20,13 +20,14 @@ func TestBenchEnd(t *testing.T) {
 	port, _ := strconv.Atoi(os.Getenv("NT_BENCH_PORT"))
 	useGRO = os.Getenv("NT_BENCH_NOGRO") == ""
 	l, err := Start(Config{
-		Name:   os.Getenv("NT_BENCH_DEV"),
-		Tunnel: "bench",
-		Secret: "YmVuY2gtc2VjcmV0LWJlbmNoLXNlY3JldA==",
-		Side:   side,
-		Remote: netip.MustParseAddrPort(os.Getenv("NT_BENCH_REMOTE")),
-		Port:   uint16(port),
-		AES:    os.Getenv("NT_BENCH_AES") != "",
+		Name:    os.Getenv("NT_BENCH_DEV"),
+		Tunnel:  "bench",
+		Secret:  "YmVuY2gtc2VjcmV0LWJlbmNoLXNlY3JldA==",
+		Side:    side,
+		Remote:  netip.MustParseAddrPort(os.Getenv("NT_BENCH_REMOTE")),
+		Port:    uint16(port),
+		AES:     os.Getenv("NT_BENCH_AES") != "",
+		Carrier: os.Getenv("NT_BENCH_CARRIER"),
 	})
 	if err != nil {
 		t.Fatal(err)

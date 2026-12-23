@@ -27,6 +27,16 @@ for ns in $A $B; do
   ip netns exec $ns sysctl -qw net.core.rmem_max=33554432 net.core.wmem_max=33554432 \
     net.ipv4.tcp_rmem="4096 131072 33554432" net.ipv4.tcp_wmem="4096 65536 33554432"
 done
+if [ "${NT_BENCH_CARRIER:-}" = faketcp ]; then
+  # What the engine does: the kernel's TCP never sees the carrier's segments.
+  for ns in $A $B; do
+    ip netns exec $ns nft -f - <<'N'
+table inet bench {
+  chain in { type filter hook input priority -300; tcp dport 7000 drop; }
+}
+N
+  done
+fi
 ip netns exec $B python3 /tcpbench.py server 5201 &
 
 cpu() { # utime+stime ticks of a pid
@@ -49,8 +59,8 @@ run() { # label path streams flows cipher dir
   for i in $(seq 50); do
     ip -n $A link show ntb0 >/dev/null 2>&1 && ip -n $B link show ntb0 >/dev/null 2>&1 && break; sleep 0.1
   done
-  ip -n $A addr add 172.31.99.1/30 dev ntb0; ip -n $A link set ntb0 up mtu 1400
-  ip -n $B addr add 172.31.99.2/30 dev ntb0; ip -n $B link set ntb0 up mtu 1400
+  ip -n $A addr add 172.31.99.1/30 dev ntb0; ip -n $A link set ntb0 up mtu ${MTU:-1400}
+  ip -n $B addr add 172.31.99.2/30 dev ntb0; ip -n $B link set ntb0 up mtu ${MTU:-1400}
   for i in $(seq 100); do ip netns exec $A ping -c1 -W1 172.31.99.2 >/dev/null 2>&1 && break; sleep 0.1; done
   sleep 1 # let every stream connect
   # ip netns exec and env both exec, so $pa and $pb are the test binaries.

@@ -23,3 +23,5 @@ func (*Conn) Read([][]byte, []int, []netip.AddrPort) (int, error) { return 0, er
 func (*Conn) Write([][]byte, netip.AddrPort, bool) error          { return errors.ErrUnsupported }
 
 func (*Conn) WriteGSO([][]byte, netip.AddrPort, bool) error { return errors.ErrUnsupported }
+
+func AllowFragments(syscall.Conn) error { return errors.ErrUnsupported }

@@ -78,15 +78,16 @@ func (stub) SetDefaults(config.Defaults) error { return nil }
 func (stub) ProbeMTU(context.Context, string) (web.MTUReport, error) {
 	return web.MTUReport{}, nil
 }
-func (stub) Metrics(string, []string) (metrics.View, error)      { return metrics.View{}, nil }
-func (stub) Traffic() map[string]traffic.Summary                 { return nil }
-func (stub) ResetTraffic(string) error                           { return nil }
-func (stub) System() (web.SystemInfo, error)                     { return web.SystemInfo{}, nil }
-func (stub) Boost() error                                        { return nil }
-func (stub) Backup() ([]byte, error)                             { return nil, nil }
-func (stub) SetUser(string) error                                { return nil }
-func (stub) RemoveForward(string, string) (manage.Change, error) { return manage.Change{}, nil }
-func (stub) SetNode(string, string) (manage.Change, error)       { return manage.Change{}, nil }
+func (stub) Metrics(string, []string) (metrics.View, error)           { return metrics.View{}, nil }
+func (stub) Traffic() map[string]traffic.Summary                      { return nil }
+func (stub) ResetTraffic(string) error                                { return nil }
+func (stub) System() (web.SystemInfo, error)                          { return web.SystemInfo{}, nil }
+func (stub) Boost() error                                             { return nil }
+func (stub) Backup() ([]byte, error)                                  { return nil, nil }
+func (stub) SetUser(string) error                                     { return nil }
+func (stub) RemoveForward(string, string) (manage.Change, error)      { return manage.Change{}, nil }
+func (stub) SetNode(string, string) (manage.Change, error)            { return manage.Change{}, nil }
+func (stub) TryTraffic(context.Context, string) (bench.Result, error) { return bench.Result{}, nil }
 func (stub) TestTunnel(context.Context, string, web.SpeedOptions, func(string), func(string, float64)) ([]bench.Result, error) {
 	return nil, nil
 }

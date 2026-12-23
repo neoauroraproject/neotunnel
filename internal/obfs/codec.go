@@ -137,6 +137,11 @@ func (c *codec) sealSeq(dst []byte, typ byte, pkt []byte, ts uint32, seq uint64)
 		c.random(b[:])
 		pad = int(b[0]) % (c.padding + 1)
 	}
+	return c.sealPad(dst, typ, pkt, ts, seq, pad)
+}
+
+// sealPad is sealSeq with pad bytes of padding.
+func (c *codec) sealPad(dst []byte, typ byte, pkt []byte, ts uint32, seq uint64, pad int) []byte {
 	nonce := dst[:nonceLen]
 	c.random(nonce)
 	plain := dst[nonceLen : nonceLen+headerLen+len(pkt)+pad]

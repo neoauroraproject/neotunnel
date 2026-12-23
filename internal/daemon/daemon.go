@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -27,6 +28,8 @@ import (
 	"neotunnel/internal/identity"
 	"neotunnel/internal/manage"
 	"neotunnel/internal/metrics"
+	"neotunnel/internal/obfs"
+	"neotunnel/internal/pmtu"
 	"neotunnel/internal/probe"
 	"neotunnel/internal/safe"
 	"neotunnel/internal/telegram"
@@ -104,6 +107,12 @@ func Run(ctx context.Context) error {
 	history := metrics.Open()
 	go account(ctx, store, history, tracker, poke)
 	go probeMTUs(ctx, poke)
+	obfs.OnPathMTU = func(remote netip.Addr, mtu int) {
+		if pmtu.SaveTCP(remote, mtu) {
+			log.Printf("path MTU to %s for FakeTCP is %d", remote, mtu)
+			poke()
+		}
+	}
 
 	hooks := safeHooks(id)
 	go watchSafe(ctx, hooks, poke)

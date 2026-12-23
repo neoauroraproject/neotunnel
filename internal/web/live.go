@@ -787,6 +787,14 @@ func (l *Live) TestTunnel(ctx context.Context, name string, so SpeedOptions, pro
 	return []bench.Result{r}, nil
 }
 
+func (l *Live) TryTraffic(ctx context.Context, name string) (bench.Result, error) {
+	st, err := manage.Node()
+	if err != nil {
+		return bench.Result{}, err
+	}
+	return bench.Traffic(ctx, l.ID, st, name)
+}
+
 func (l *Live) Bench(ctx context.Context, peer string, only []string, so SpeedOptions, progress func(string), live func(string, float64), partial func(bench.Result)) ([]bench.Result, error) {
 	st, err := manage.Node()
 	if err != nil {
@@ -875,6 +883,11 @@ func MeasureMTU(ctx context.Context, st *config.State, name string, changed func
 	}
 	if pmtu.Save(remote, m) && changed != nil {
 		changed()
+	}
+	if bottom.Kind == config.KindObfs && bottom.Carrier == config.CarrierFakeTCP {
+		if c := pmtu.CachedTCP(remote.Unmap()); c > 0 {
+			m = c
+		}
 	}
 	// Tunnels follow the measurement unless their MTU was set by hand.
 	top, _ := tunnelByName(ts, name)

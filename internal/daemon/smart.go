@@ -37,6 +37,10 @@ const (
 	// made; rescueGap the wait after a rescue that found nothing.
 	rescueAfter = 3 * time.Second
 	rescueGap   = 30 * time.Second
+	// rescueFull is rescueAfter, counted from the last answer of any member,
+	// when they all lost many probes before: the path is full, and new
+	// members (or ports) would only add to it.
+	rescueFull = 20 * time.Second
 	// rescueWait is how long new members get to answer.
 	rescueWait = 15 * time.Second
 	// rescueAtOnce is how many new members a rescue makes together.
@@ -346,7 +350,7 @@ func (r *smartRunner) decide(st *config.State, g config.Smart, now time.Time) {
 		if s.Down == 0 {
 			s.Down, r.dirty = now.Unix(), true
 		}
-		if g.Owned(st.Self) && !r.busy[g.Name] && !r.quiet && now.Sub(time.Unix(s.Down, 0)) >= rescueAfter && now.After(r.next[g.Name]) {
+		if g.Owned(st.Self) && !r.busy[g.Name] && !r.quiet && r.silent(g, s, now) && now.After(r.next[g.Name]) {
 			r.busy[g.Name], r.saving[g.Name] = true, true
 			go r.rescue(g)
 		}
@@ -364,6 +368,33 @@ func (r *smartRunner) decide(st *config.State, g config.Smart, now time.Time) {
 		r.lastOK[g.Name] = true
 		events.Add(events.Event{Tunnel: g.Name, Kind: events.Smart, From: "down", To: r.ss.ActiveOf(g), Detail: "up|" + r.ss.ActiveOf(g) + " answers again", Auto: true})
 	}
+}
+
+// silent reports whether no member of g has answered for long enough to
+// make new ones.
+func (r *smartRunner) silent(g config.Smart, s *smart.Status, now time.Time) bool {
+	if now.Sub(time.Unix(s.Down, 0)) < rescueAfter {
+		return false
+	}
+	if r.saving[g.Name] {
+		return true
+	}
+	var last time.Time
+	full := false
+	for _, m := range g.Members {
+		x := r.probes.Stats(m)
+		if x.Got == 0 {
+			continue
+		}
+		if x.LastOK.After(last) {
+			last = x.LastOK
+		}
+		if x.Loss() < 20 {
+			return true // it worked until now: a sudden cut
+		}
+		full = true
+	}
+	return !full || now.Sub(last) >= rescueFull
 }
 
 // move makes to g's active member and points the route through it at

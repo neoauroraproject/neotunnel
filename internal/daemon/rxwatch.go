@@ -27,19 +27,20 @@ const (
 type rxWatch struct {
 	mu   sync.Mutex
 	last map[string]rxMark
-	// read gives an interface's received bytes (engine.State by default).
-	read func(dev string) (uint64, bool)
+	// read gives an interface's received and sent bytes (engine.State by
+	// default).
+	read func(dev string) (rx, tx uint64, ok bool)
 }
 
 type rxMark struct {
-	at time.Time
-	rx uint64
+	at     time.Time
+	rx, tx uint64
 }
 
 func newRxWatch() *rxWatch {
-	return &rxWatch{last: map[string]rxMark{}, read: func(dev string) (uint64, bool) {
+	return &rxWatch{last: map[string]rxMark{}, read: func(dev string) (uint64, uint64, bool) {
 		ls := engine.State(dev)
-		return ls.RxBytes, ls.Exists
+		return ls.RxBytes, ls.TxBytes, ls.Exists
 	}}
 }
 
@@ -47,26 +48,33 @@ func newRxWatch() *rxWatch {
 // and moves the mark on once rxSpan has passed (so probes every fraction
 // of a second still measure over a few seconds).
 func (w *rxWatch) busy(dev string, now time.Time) bool {
-	rx, ok := w.read(dev)
+	rx, _ := w.load(dev, now)
+	return rx
+}
+
+// load is busy for each direction: receiving, and sending.
+func (w *rxWatch) load(dev string, now time.Time) (rxBusy, txBusy bool) {
+	rx, tx, ok := w.read(dev)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !ok {
 		delete(w.last, dev)
-		return false
+		return false, false
 	}
 	m, seen := w.last[dev]
 	dt := now.Sub(m.at)
-	if !seen || rx < m.rx || dt > rxStale {
-		w.last[dev] = rxMark{now, rx}
-		return false
+	if !seen || rx < m.rx || tx < m.tx || dt > rxStale {
+		w.last[dev] = rxMark{now, rx, tx}
+		return false, false
 	}
 	if dt >= rxSpan {
-		w.last[dev] = rxMark{now, rx}
+		w.last[dev] = rxMark{now, rx, tx}
 	}
 	if dt <= 0 {
-		return false
+		return false, false
 	}
-	return float64(rx-m.rx)*8/dt.Seconds() >= busyBps
+	least := busyBps * dt.Seconds() / 8
+	return float64(rx-m.rx) >= least, float64(tx-m.tx) >= least
 }
 
 // forget drops interfaces not in keep.

@@ -27,17 +27,29 @@
 
 <p><a href="#فارسی"><b>فارسی</b></a> &nbsp;·&nbsp; <a href="#english"><b>English</b></a></p>
 
-<img src="docs/screenshots/dashboard.png" alt="NeoTunnel" width="900">
+<img src="docs/screenshots/v1/tunnels-showcase-dark.webp" alt="NeoTunnel" width="900">
 
 </div>
 <!-- neo:header:end -->
 
 <div dir="rtl">
 
+> ### 🎉 نسخه‌ی ۱٫۰٫۶ منتشر شد
+>
+> - 📱 ظاهر تازه‌ی صفحه‌های تانل و سرور، در موبایل و دسکتاپ
+> - 🚀 FakeTCP پایدارتر و سبک‌تر، هم‌سرعت حالت UDP
+> - ⚡ تانل هوشمند بدون ری‌استارت‌های بی‌مورد زیر ترافیک سنگین
+> - ✅ تست ترافیک واقعی، درست بعد از ساخت تانل
+>
+> به‌روزرسانی از خود پنل یا با `sudo neotunnel update` · [همه‌ی تغییرات](https://github.com/neoauroraproject/neotunnel/releases/latest)
 
 یک سرور (مثلاً ایران) **سرور اصلی** است و پنل روی آن نصب می‌شود. سرورهای مقصد (خارج) با یک دستور به آن وصل می‌شوند و از آن به بعد **هر تغییری در پنل، خودکار روی هر دو طرف اعمال می‌شود**.
 
 <table>
+<tr>
+<td>🧠 <b>تانل هوشمند</b><br>همه‌ی پروتکل‌ها تست می‌شوند، بهترین فعال می‌شود و رزرو آماده می‌ماند؛ اگر یکی قطع شود، ترافیک خودکار روی دیگری می‌رود.</td>
+<td>🥷 <b>برای مسیرهای سخت</b><br>NeoObfs رمزدار و مبهم، در قالب UDP، DNS یا TCP (FakeTCP).</td>
+</tr>
 <tr>
 <td width="50%">⚡ <b>سرعت کرنل</b><br>تانل‌ها مستقیم در کرنل لینوکس ساخته می‌شوند؛ MTU خودکار، BBR و بافرهای شبکه با یک کلیک.</td>
 <td width="50%">🧭 <b>بررسی زنده پیش از ساخت</b><br>هر انتخاب در ویزارد چند ثانیه روی هر دو سرور امتحان می‌شود؛ قبل از ساخت می‌دانید وصل می‌شود یا نه.</td>
@@ -150,10 +162,10 @@ f=/root/neotunnel-linux-$(dpkg --print-architecture); chmod +x "$f" && "$f" setu
 
 داشبورد از چند کارت ساخته شده و هر کارت به یک سؤال جواب می‌دهد:
 
-<p align="center"><img src="docs/screenshots/flow.png" width="720" alt="کارت Traffic flow: از مجموع لحظه‌ای سرور به هر تانل یک نوار می‌رود که ضخامتش سهم آن تانل از ترافیک است"></p>
+<p align="center"><img src="docs/screenshots/v1/dashboard-showcase-dark.webp" alt="داشبورد روی دسکتاپ و موبایل: از مجموع لحظه‌ای به هر سرور یک نوار می‌رود که ضخامتش سهم آن از ترافیک است"></p>
 
 
-- **Traffic flow**: از این سرور به هر تانل یک نوار می‌رود که ضخامتش سهم آن تانل از ترافیک لحظه‌ای است. کنار هر تانل یک کلید روشن/خاموش هست و پنل پیش از خاموش کردن تأیید می‌گیرد.
+- **Traffic flow**: از این سرور به هر سرور مقصد یک نوار می‌رود که ضخامتش سهم آن از ترافیک لحظه‌ای است؛ با زدن روی هر خط، تانل‌های آن سرور باز می‌شود. کنار سرور تک‌تانلی یک کلید روشن/خاموش هست و پنل پیش از خاموش کردن تأیید می‌گیرد.
 - **کارت سرور**: نام سرور، وضعیت BBR و کلید «به‌روزرسانی زنده»؛ وقتی چیزی را با دقت می‌خوانید، تازه شدن هر ۳ ثانیه را متوقف کنید.
 - **Server load**، **پینگ** و **کارت شبکه**: درصد پردازنده و پرکارترین هسته و حافظه؛ میانگین، کمترین و بیشترین پینگ تانل‌ها؛ سرعت دریافت و ارسال کارت شبکه و حجم امروز.
 - **Details** و **Traffic history**: تانل‌های سالم، مدت روشن بودن، افت بسته و حجم ترافیک، و نمودار ترافیک تانل‌ها یا کارت شبکه در بازه‌ی دلخواه.
@@ -186,7 +198,7 @@ f=/root/neotunnel-linux-$(dpkg --print-architecture); chmod +x "$f" && "$f" setu
 
 ## مدیریت هر تانل
 
-<p align="center"><img src="docs/screenshots/tunnels.png" alt="کارت تانل‌ها با وضعیت، پینگ و ترافیک زنده"></p>
+<p align="center"><img src="docs/screenshots/v1/tunnels-showcase-light.webp" alt="کارت تانل‌ها با وضعیت، پینگ و ترافیک زنده"></p>
 
 هر تانل یک کارت دارد: وضعیت و پینگ، سرعت لحظه‌ای دانلود و آپلود، حجم امروز، حالت سرعت و رمزنگاری، و دکمه‌های تست، ری‌استارت و روشن/خاموش. با زدن کارت، جزئیات آن باز می‌شود که سه بخش دارد: **نمای کلی** (ترافیک امروز، ماه و کل، آدرس‌ها، لایه‌ها، MTU و پورت‌های فوروارد)، **محدودیت‌ها** و **تنظیمات** (حالت سرعت، رمزنگاری، MTU، TTL، DSCP، پورت).
 
@@ -257,14 +269,13 @@ f=/root/neotunnel-linux-$(dpkg --print-architecture); chmod +x "$f" && "$f" setu
 
 </div>
 
+<p align="center"><img src="docs/screenshots/v1/servers-showcase-dark.webp" alt="صفحه‌ی سرورها روی دسکتاپ و موبایل"></p>
+
 <table>
 <tr>
-<td width="60%"><img src="docs/screenshots/dashboard-light.png" alt="تم روشن"></td>
-<td width="20%"><img src="docs/screenshots/mobile.png" alt="پنل روی موبایل"></td>
-<td width="20%"><img src="docs/screenshots/mobile-menu.png" alt="منوی کناری پنل روی موبایل"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="docs/screenshots/servers.png" alt="سرورها با نسخه و وضعیت همگام‌سازی"></td>
+<td width="33%"><img src="docs/screenshots/v1/tunnels-mobile-dark.webp" alt="تانل هوشمند روی موبایل"></td>
+<td width="33%"><img src="docs/screenshots/v1/tunnel-window-mobile-dark.webp" alt="جزئیات یک تانل روی موبایل"></td>
+<td width="33%"><img src="docs/screenshots/v1/servers-mobile-light.webp" alt="سرورها روی موبایل با تم روشن"></td>
 </tr>
 </table>
 

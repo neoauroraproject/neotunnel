@@ -374,6 +374,11 @@ func renderOne(isSelf func(string) bool, t config.Tunnel, byName map[string]conf
 		if m := pmtu.Cached(remote.Unmap()); m > 0 {
 			underMTU = m
 		}
+		if t.Kind == config.KindObfs && t.Carrier == config.CarrierFakeTCP {
+			if m := pmtu.CachedTCP(remote.Unmap()); m > 0 {
+				underMTU = m
+			}
+		}
 	}
 	remote, local = remote.Unmap(), local.Unmap()
 	under6 := remote.Is6()

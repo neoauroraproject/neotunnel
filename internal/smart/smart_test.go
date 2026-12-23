@@ -323,3 +323,32 @@ func TestAliveIsNotAMiss(t *testing.T) {
 		t.Fatalf("traffic not counted as an answer: %+v", s)
 	}
 }
+
+// When every member loses probes alike, the path is full: no hopping. When
+// the others are fine, the group moves as fast as ever.
+func TestSharedLossStays(t *testing.T) {
+	now := time.Now()
+	g := config.Smart{Name: "de", Members: []string{"a", "b"}}
+	down := RatesOf(g).DownAfter
+	st := func(sent, got, misses int) Stats { return Stats{Sent: sent, Got: got, Misses: misses, LastOK: now} }
+	for _, c := range []struct {
+		what string
+		a, b Stats
+		move bool
+	}{
+		{"both lose half", st(100, 50, down), st(50, 26, 0), false},
+		{"both lose half, silent for long", st(100, 50, 4*down), st(50, 26, 0), true},
+		{"the reserve is fine", st(100, 50, down), st(50, 50, 0), true},
+		{"a sudden cut", st(100, 97, down), st(50, 50, 0), true},
+	} {
+		d := Decide(g, &Status{}, "a", Input{Stats: func(m string) Stats {
+			if m == "a" {
+				return c.a
+			}
+			return c.b
+		}}, now)
+		if (d.To == "b") != c.move || d.Stranded {
+			t.Errorf("%s: %+v", c.what, d)
+		}
+	}
+}

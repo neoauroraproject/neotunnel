@@ -120,6 +120,12 @@ func Decide(g config.Smart, s *Status, active string, in Input, now time.Time) D
 	cur := in.Stats(active)
 
 	// 1. The active member stopped answering: the first that answers.
+	// When the others lose about as many, it is the path (full of users'
+	// traffic, say), not this member: moving gains nothing and cuts what
+	// still passes, so it takes a much longer silence.
+	if cur.Misses >= downAfter && cur.Misses < 4*downAfter && sharedLoss(g, active, cur, in) {
+		return Decision{}
+	}
 	if cur.Misses >= downAfter {
 		s.betterSince = nil
 		if g.Stick && active == g.Pinned {
@@ -225,6 +231,23 @@ func Decide(g config.Smart, s *Status, active string, in Input, now time.Time) D
 		return Decision{To: m, Kind: KindBetter, Reason: why}
 	}
 	return Decision{}
+}
+
+// sharedLoss reports whether every other member that works at all loses at
+// least a fifth of its probes, and half of what the active one does.
+func sharedLoss(g config.Smart, active string, cur Stats, in Input) bool {
+	any := false
+	for _, m := range g.Members {
+		x := in.Stats(m)
+		if m == active || x.Got == 0 {
+			continue
+		}
+		if x.Sent < minSamples || x.Loss() < 20 || x.Loss() < cur.Loss()/2 {
+			return false
+		}
+		any = true
+	}
+	return any && cur.Loss() < 90
 }
 
 // Better reports whether alt does clearly better than cur for profile,

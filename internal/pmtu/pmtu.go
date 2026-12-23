@@ -53,10 +53,17 @@ func load() map[string]entry {
 }
 
 // Cached returns the last measured path MTU to a (0 = never measured).
-func Cached(a netip.Addr) int {
+func Cached(a netip.Addr) int { return cached(a.String()) }
+
+// CachedTCP is the path MTU the FakeTCP carrier found to a with segments of
+// its own (0 = never). It counts for that carrier instead of Cached: its
+// segments can't travel in fragments, and a path may treat ping otherwise.
+func CachedTCP(a netip.Addr) int { return cached(a.String() + "/tcp") }
+
+func cached(key string) int {
 	mu.Lock()
 	defer mu.Unlock()
-	return load()[a.String()].MTU
+	return load()[key].MTU
 }
 
 // Age returns how long ago a was measured (a large value if never).
@@ -71,7 +78,12 @@ func Age(a netip.Addr) time.Duration {
 }
 
 // Save records a measurement; it reports whether the value changed.
-func Save(a netip.Addr, mtu int) bool {
+func Save(a netip.Addr, mtu int) bool { return save(a.String(), mtu) }
+
+// SaveTCP records what CachedTCP returns.
+func SaveTCP(a netip.Addr, mtu int) bool { return save(a.String()+"/tcp", mtu) }
+
+func save(key string, mtu int) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	changed := false
@@ -80,8 +92,8 @@ func Save(a netip.Addr, mtu int) bool {
 		for k, v := range load() {
 			m[k] = v
 		}
-		changed = m[a.String()].MTU != mtu
-		m[a.String()] = entry{MTU: mtu, At: time.Now().Unix()}
+		changed = m[key].MTU != mtu
+		m[key] = entry{MTU: mtu, At: time.Now().Unix()}
 		b, _ := json.Marshal(m)
 		os.MkdirAll(config.Dir, 0o700)
 		if err := os.WriteFile(path(), b, 0o600); err != nil {

@@ -25,7 +25,7 @@ func tcpSum(src, dst netip.Addr, seg []byte) uint16 {
 	s, d := src.As4(), dst.As4()
 	sum := uint64(binary.BigEndian.Uint16(s[0:])) + uint64(binary.BigEndian.Uint16(s[2:])) +
 		uint64(binary.BigEndian.Uint16(d[0:])) + uint64(binary.BigEndian.Uint16(d[2:])) + 6 + uint64(len(seg))
-	sum += sum16(seg)
+	sum += uint64(sum16(seg))
 	for sum>>16 != 0 {
 		sum = sum&0xffff + sum>>16
 	}
@@ -46,7 +46,8 @@ func TestFakeTCPFrames(t *testing.T) {
 		d := bytes.Repeat([]byte{byte(n)}, n)
 		buf := make([]byte, FakeTCPOverhead+n)
 		copy(buf[FakeTCPOverhead:], d)
-		seg := sa.frame(buf, n, toB)
+		seg := sa.frame(buf, n)
+		sa.finish(seg, toB)
 		if len(seg) != FakeTCPOverhead+n {
 			t.Fatalf("segment of %d bytes for %d", len(seg), n)
 		}
@@ -89,6 +90,77 @@ func TestFakeTCPFrames(t *testing.T) {
 	bad := append(seg[:fakeHdr:fakeHdr], 0, 9, 'x')
 	if sb.datagrams(ipv4(a, b, bad), func([]byte, netip.AddrPort) {}) {
 		t.Fatal("a short datagram passed")
+	}
+}
+
+// The end that lost the connection goes on with the numbers the far end has.
+func TestFakeTCPResume(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	var pa atomic.Pointer[netip.AddrPort]
+	toB := netip.AddrPortFrom(b, 8447)
+	pa.Store(&toB)
+	sa := &fakeTCP{local: a, port: 8447, client: true, peer: &pa, ctl: make([]byte, 64)}
+	sb := &fakeTCP{local: b, port: 8447, peer: &pa, ctl: make([]byte, 64)}
+	sa.sndNxt.Store(1000)
+	sa.rcvNxt.Store(777)
+	sb.sndNxt.Store(5)
+	seg := sa.frame(make([]byte, FakeTCPOverhead+10), 10)
+	sa.finish(seg, toB)
+	if !sb.datagrams(ipv4(a, b, seg), func([]byte, netip.AddrPort) {}) || sb.sndNxt.Load() != 777 {
+		t.Fatalf("goes on at %d, the far end expects 777", sb.sndNxt.Load())
+	}
+}
+
+// A datagram longer than the path takes crosses in two segments, in either
+// order, and the numbers stay in step.
+func TestFakeTCPSplit(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	var pa atomic.Pointer[netip.AddrPort]
+	toB := netip.AddrPortFrom(b, 8447)
+	pa.Store(&toB)
+	sa := &fakeTCP{local: a, port: 8447, client: true, peer: &pa, ctl: make([]byte, 64)}
+	sb := &fakeTCP{local: b, port: 8447, peer: &pa, ctl: make([]byte, 64)}
+	sa.setPath(1300)
+	for i, n := range []int{100, 1301, 1400, 1246, 1247} {
+		d := make([]byte, n)
+		for j := range d {
+			d[j] = byte(j * (i + 3))
+		}
+		buf := make([]byte, FakeTCPOverhead+n)
+		copy(buf[FakeTCPOverhead:], d)
+		seg := sa.frame(buf, n)
+		sa.finish(seg, toB)
+		segs := [][]byte{seg}
+		if sa.tooLong(len(seg)) {
+			x, y := sa.split(seg, toB)
+			segs = [][]byte{x, y}
+			if i%2 == 0 {
+				segs = [][]byte{y, x}
+			}
+		}
+		if want := n+FakeTCPOverhead > 1280; want != (len(segs) == 2) {
+			t.Fatalf("%d bytes: %d segments", n, len(segs))
+		}
+		var got []byte
+		for _, s := range segs {
+			if len(s)+20 > 1300 || tcpSum(a, b, s) != 0xffff {
+				t.Fatalf("%d bytes: segment of %d, sum %#x", n, len(s), tcpSum(a, b, s))
+			}
+			if !sb.datagrams(ipv4(a, b, s), func(p []byte, _ netip.AddrPort) { got = append(got, p...) }) {
+				t.Fatalf("%d bytes: refused", n)
+			}
+		}
+		if !bytes.Equal(got, d) || sa.sndNxt.Load() != sb.rcvNxt.Load() {
+			t.Fatalf("%d bytes: got %d, numbers %d and %d", n, len(got), sa.sndNxt.Load(), sb.rcvNxt.Load())
+		}
+	}
+}
+
+func TestSearchPath(t *testing.T) {
+	for _, c := range [][2]int{{1500, 1500}, {1499, 1499}, {1400, 1400}, {1280, 1280}, {1000, 0}, {9000, 1500}} {
+		if got := searchPath(func(n int) bool { return n <= c[0] }); got != c[1] {
+			t.Errorf("path of %d: found %d, want %d", c[0], got, c[1])
+		}
 	}
 }
 
@@ -139,5 +211,39 @@ func TestFakeFilterShape(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSum16(t *testing.T) {
+	b := make([]byte, 1600)
+	for i := range b {
+		b[i] = byte(i*7 + i>>3)
+	}
+	for i := 200; i < 400; i++ {
+		b[i] = 0xff // carries
+	}
+	for n := 0; n <= len(b); n++ {
+		var want uint32
+		for i := 0; i < n; i++ {
+			if i%2 == 0 {
+				want += uint32(b[i]) << 8
+			} else {
+				want += uint32(b[i])
+			}
+		}
+		for want>>16 != 0 {
+			want = want&0xffff + want>>16
+		}
+		if got := sum16(b[:n]); got != uint16(want) {
+			t.Fatalf("%d bytes: %04x, want %04x", n, got, want)
+		}
+	}
+}
+
+func BenchmarkSum16(b *testing.B) {
+	buf := make([]byte, 1450)
+	b.SetBytes(int64(len(buf)))
+	for range b.N {
+		sum16(buf)
 	}
 }

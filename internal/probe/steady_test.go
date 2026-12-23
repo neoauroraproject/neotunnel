@@ -23,3 +23,30 @@ func TestSteadyRateLeavesOutTheRamp(t *testing.T) {
 		t.Fatal("warm-up is a quarter of the run, at most 3 s")
 	}
 }
+
+func TestStalled(t *testing.T) {
+	run := func(until, d time.Duration) []sample {
+		var s []sample
+		t0 := time.Unix(1000, 0)
+		for at := time.Duration(0); at <= d; at += 200 * time.Millisecond {
+			s = append(s, sample{int64(min(at, until) / time.Millisecond), t0.Add(at)})
+		}
+		return s
+	}
+	for _, c := range []struct {
+		until, d time.Duration
+		want     bool
+	}{
+		{time.Second, 4 * time.Second, true},      // pings, then a cut
+		{0, 4 * time.Second, true},                // nothing at all
+		{4 * time.Second, 4 * time.Second, false}, // to the end
+		{3 * time.Second, 4 * time.Second, false}, // a pause at the end
+		{8 * time.Second, 10 * time.Second, false},
+		{2 * time.Second, 10 * time.Second, true},
+	} {
+		after, got := stalled(run(c.until, c.d), c.d)
+		if got != c.want || got && after != c.until {
+			t.Errorf("data until %v of %v: stalled %v after %v", c.until, c.d, got, after)
+		}
+	}
+}

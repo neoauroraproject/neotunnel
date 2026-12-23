@@ -79,6 +79,9 @@ type Backend interface {
 	SetLabel(kind, name, label string) (manage.Change, error)
 	SetDefaults(d config.Defaults) error
 	TestTunnel(ctx context.Context, name string, o SpeedOptions, progress func(string), live func(string, float64)) ([]bench.Result, error)
+	// TryTraffic sends real data through a tunnel just made, for a few
+	// seconds each way, waiting for it to come up.
+	TryTraffic(ctx context.Context, name string) (bench.Result, error)
 	Bench(ctx context.Context, peer string, only []string, o SpeedOptions, progress func(string), live func(string, float64), partial func(bench.Result)) ([]bench.Result, error)
 	// Check brings a would-be tunnel up for a few seconds and reports whether
 	// traffic passes (all: every kind at once).

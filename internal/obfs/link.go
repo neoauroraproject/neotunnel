@@ -91,6 +91,7 @@ type Link struct {
 	// sealFn seals a data packet in b (outbound only); see outbound.
 	sealFn func(b, pkt []byte, ts uint32) []byte
 	pbuf   []byte // a parity datagram being sealed (under fec.mu)
+	path   pathProbe
 	done   chan struct{}
 	wg     sync.WaitGroup
 
@@ -146,6 +147,7 @@ func Start(c Config) (*Link, error) {
 			out.Close()
 		}
 	}
+	mmsg.AllowFragments(out)
 	mmsg.SetBuffers(conn, mmsg.SocketBuffer)
 	if out != conn {
 		mmsg.SetBuffers(out, mmsg.SocketBuffer)
@@ -184,6 +186,9 @@ func startFake(c Config, cd *codec) (*Link, error) {
 		tf.Close()
 		return nil, fmt.Errorf("FakeTCP carrier: %w", err)
 	}
+	l.path.init()
+	l.wg.Add(1)
+	go l.probePath()
 	l.run()
 	return l, nil
 }
@@ -265,7 +270,7 @@ func (l *Link) frame(b []byte, d []byte) []byte {
 	case l.pre == 0:
 		return d
 	case l.fake != nil:
-		return l.fake.frame(b, len(d), *l.peer.Load())
+		return l.fake.frame(b, len(d))
 	}
 	return l.codec.dnsFrame(b, len(d))
 }
@@ -485,6 +490,10 @@ func (l *Link) inbound() {
 			l.fecr.parity(pkt, deliver)
 			return
 		}
+		if typ == typePathProbe || typ == typePathReply {
+			l.pathDatagram(typ, pkt)
+			return
+		}
 		if typ != typeData || len(pkt) == 0 {
 			return
 		}
@@ -539,6 +548,9 @@ func (l *Link) inbound() {
 		}
 		if l.vnet {
 			gro.Flush(write)
+		}
+		if l.fake != nil {
+			l.fake.acknowledge(*l.peer.Load())
 		}
 		if l.pre != 0 && l.fake == nil && peer.IsValid() {
 			// DNS queries come from a port of their own; ours go to port 53.
