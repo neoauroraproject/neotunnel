@@ -127,12 +127,14 @@ const (
 )
 
 // Prune drops the statuses of groups that are gone.
-func (ss States) Prune(gs []config.Smart) {
+func (ss States) Prune(gs []config.Smart) (changed bool) {
 	for name := range ss {
 		if !slices.ContainsFunc(gs, func(g config.Smart) bool { return g.Name == name }) {
 			delete(ss, name)
+			changed = true
 		}
 	}
+	return changed
 }
 
 // Record makes to the active member, noting why.

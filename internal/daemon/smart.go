@@ -86,6 +86,7 @@ type smartRunner struct {
 	downFor  map[string]time.Duration
 	lastTick time.Time
 	lastDup  time.Time
+	empty    bool // no group left, and what the last one left is cleared
 
 	quiet      bool
 	lastLoad   time.Time
@@ -131,8 +132,10 @@ func (r *smartRunner) tick(now time.Time) {
 	st := r.st
 	gs := st.SmartGroups()
 	if len(gs) == 0 {
+		r.none(now)
 		return
 	}
+	r.empty = false
 	ts, _ := st.Effective()
 	byName := map[string]config.Tunnel{}
 	for _, t := range ts {
@@ -174,7 +177,11 @@ func (r *smartRunner) tick(now time.Time) {
 			delete(r.seen, m)
 		}
 	}
-	r.ss.Prune(gs)
+	if r.ss.Prune(gs) {
+		// A removed group's state goes with it: a new group of the same
+		// name starts afresh (no old order, pin, speeds or test budget).
+		r.dirty = true
+	}
 	// Without probes every member would look silent: no moves, rescues or
 	// drops on that, until they go out again.
 	blind := r.pingErr.Load()
@@ -209,6 +216,31 @@ func (r *smartRunner) tick(now time.Time) {
 		}
 	}
 	r.save(false)
+}
+
+// none clears what removed groups left once the last one is gone: their
+// state, probes and history (the steps that do it for each group don't
+// run without groups).
+func (r *smartRunner) none(now time.Time) {
+	if r.empty {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ss.Prune(nil) {
+		r.dirty = true
+	}
+	r.probes.Keep(nil)
+	clear(r.seen)
+	clear(r.lastOK)
+	clear(r.downFor)
+	clear(r.next)
+	r.rx.forget(nil)
+	smart.PruneHistory(nil, now)
+	r.save(true)
+	if !r.dirty {
+		r.empty = true
+	}
 }
 
 func (r *smartRunner) probe(member, far string, timeout time.Duration, at time.Time) {

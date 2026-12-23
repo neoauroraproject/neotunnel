@@ -1400,6 +1400,25 @@ ip -n $HUB link show nt-de >/dev/null 2>&1 && fail "smart: dummy left on hub"
 wait_for 20 sh -c "! ip -n $EDGE link show nt-de >/dev/null 2>&1" || fail "smart: dummy left on edge"
 in_hub tunnel list | grep -qE "\bde-[0-9]" && fail "smart: members left"
 pass "smart tunnel removed with its members on both ends"
+# Nothing of it is left on either server: interfaces, routes, rules, the
+# copies' table, its state and history; and the daemons sit idle. The CLI
+# applies the kernel's part itself; user-space members (tcp) go when the
+# daemon is told, which here, without systemd, is its next pass (15 s).
+for ns in $HUB $EDGE; do
+  wait_for 20 sh -c "! ip -n $ns -o link | grep -qE 'nt-de(-|@|:)'" || { ip -n $ns -o link; fail "smart: an interface of de left in $ns"; }
+  ip -n $ns route show table all | grep -qE "10\.76\.|nt-de" && { ip -n $ns route show table all | grep -E "10\.76|nt-de"; fail "smart: a route of de left in $ns"; }
+  ip netns exec $ns nft list tables | grep -q neotunnel_dup && fail "smart: copies' table left in $ns"
+done
+for d in hub edge; do
+  wait_for 30 sh -c "! grep -q '\"de' $WORK/$d/smart.json 2>/dev/null" || { cat $WORK/$d/smart.json; fail "smart: de's state left on $d"; }
+  [ -e "$WORK/$d/smart-history/de" ] && fail "smart: de's history left on $d"
+done
+for f in hub edge; do
+  pid=$(cat "$WORK/$f.pid")
+  a=$(awk '{print $14+$15}' /proc/$pid/stat); sleep 10; b=$(awk '{print $14+$15}' /proc/$pid/stat)
+  [ $((b - a)) -lt 100 ] || fail "smart: the $f daemon is busy after the removal ($((b - a)) CPU ticks in 10 s)"
+done
+pass "nothing of the smart tunnel is left on either server, and the daemons are idle"
 
 # 16j. Edge gets a new public IP and saves it: hub, its main server, hears
 #      of it and moves its tunnels there; the old IP can go.
