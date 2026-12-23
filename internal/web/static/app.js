@@ -3064,7 +3064,7 @@
   // the same far server.
   const backupChoices = (name) => {
     const t = tunnel(name), far = t && (t.peer || t.far_ip);
-    return far ? visible().filter((x) => !x.managed && x.name !== name && (x.peer || x.far_ip) === far) : [];
+    return far ? visible().filter((x) => !x.managed && x.name !== name && !smartMember(x.name) && (x.peer || x.far_ip) === far) : [];
   };
   // The forward's backups in order of preference: path is a top-level state
   // object (form, fwdEditor) holding them in .backups.
@@ -3111,19 +3111,20 @@
   function fwdEditView() {
     const e = S.fwdEditor, f = S.ov.forwards.find((x) => x.tunnel + "|" + x.ports === e.key);
     if (!f) return html`${modalHead("ویرایش پورت")}<div class="body"><div class="note">این فوروارد دیگر وجود ندارد.</div></div>`;
-    const socks = f.mode === "socks", ts = visible().filter((x) => !x.managed && (!socks || x.peer)), t = tunnel(e.tunnel), remote = t && !t.peer;
+    const socks = f.mode === "socks", ts = visible().filter((x) => !x.managed && (!socks || x.peer) && (!smartMember(x.name) || x.name === e.tunnel)), t = tunnel(e.tunnel), remote = t && !t.peer;
+    const gs = socks ? [] : fwdSmarts(), sm = gs.find((g) => g.name === e.tunnel);
     if (remote && (e.mode === "transparent" || e.mode === "relay")) e.mode = "nat";
     if (!socks) e.mode = fwdModeFor(t, e.mode);
     e.backups = (e.backups || []).filter((n) => backupChoices(e.tunnel).some((x) => x.name === n));
     const open = e.access === "all";
-    const tunnelSel = html`<div class="field full"><label for="fe-t">از طریق تانل</label><select id="fe-t" class="input" data-bind="fwdEditor.tunnel" data-redraw="1">${ts.map((x) => html`<option value="${x.name}" ${e.tunnel === x.name ? "selected" : ""}>${tname(x)} به ${pname(x.peer) || x.far_ip} (${kindTitle(x)})</option>`)}</select></div>`;
+    const tunnelSel = html`<div class="field full"><label for="fe-t">از طریق تانل</label><select id="fe-t" class="input" data-bind="fwdEditor.tunnel" data-redraw="1">${gs.map((g) => html`<option value="${g.name}" ${e.tunnel === g.name ? "selected" : ""}>${smartTitle(g)}</option>`)}${ts.map((x) => html`<option value="${x.name}" ${e.tunnel === x.name ? "selected" : ""}>${tname(x)} به ${pname(x.peer) || x.far_ip} (${kindTitle(x)})</option>`)}</select></div>`;
     const body = socks ? html`<div class="grid2">${tunnelSel}
         <div class="field"><label for="fe-p">پورت</label><div class="pf"><input id="fe-p" class="input ltr" type="number" min="1" max="65535" data-bind="fwdEditor.ports" value="${e.ports}"><button type="button" class="btn sm" data-act="random-port" data-path="fwdEditor.ports" data-proto="tcp" title="یک پورت آزاد تصادفی">${I.dice(14)} تصادفی</button></div></div>
         <div class="field"><span class="lbl lbl-i">چه کسی وصل شود ${infoBtn("fe.access")}</span>${infoPop("fe.access", html`<p>فقط همین سرور: فقط برنامه‌های همین سرور (127.0.0.1). همه، با رمز: روی همه‌ی IPها گوش می‌دهد و پورتش در فایروال باز می‌شود.</p>`)}
           <div class="seg"><button type="button" class="${open ? "" : "on"}" data-act="set" data-path="fwdEditor.access" data-value="local">فقط همین سرور</button><button type="button" class="${open ? "on" : ""}" data-act="set" data-path="fwdEditor.access" data-value="all">همه، با رمز</button></div></div>
         ${open ? html`<div class="field"><label for="fe-u">نام کاربری</label><input id="fe-u" class="input ltr" data-bind="fwdEditor.user" value="${e.user}" autocomplete="off"></div>
         <div class="field"><label for="fe-pw">رمز</label><input id="fe-pw" class="input ltr" data-bind="fwdEditor.pass" value="${e.pass}" autocomplete="off"></div>` : ""}
-        ${backupField("fwdEditor", e, e.tunnel)}</div>`
+        ${sm ? "" : backupField("fwdEditor", e, e.tunnel)}</div>`
       : html`<div class="grid2">${tunnelSel}
         <div class="field"><label for="fe-p">پورت(های) این سرور</label><input id="fe-p" class="input ltr" data-bind="fwdEditor.ports" value="${e.ports}" placeholder="443, 2053-2096"></div>
         <div class="field"><label for="fe-to">پورت مقصد</label><input id="fe-to" class="input ltr" type="number" min="1" max="65535" data-bind="fwdEditor.to" value="${e.to}" placeholder="همان پورت"></div>
@@ -3131,7 +3132,7 @@
         ${t && t.stream ? streamModeNote : html`${modeField("fwdEditor", e.mode, remote)}${sitHint(t && !remote && t.mode, e.mode)}`}
         ${pverField("fwdEditor", e, e.mode)}
         ${targetField("fwdEditor", e, e.mode)}
-        ${backupField("fwdEditor", e, e.tunnel)}</div>`;
+        ${sm ? "" : backupField("fwdEditor", e, e.tunnel)}</div>`;
     return html`${modalHead(html`ویرایش ${socks ? "پروکسی" : "پورت"} <span class="ltr">${f.ports}</span>`)}
       <div class="body">${body}
         ${f.backup ? html`<div class="field" style="margin-top:12px"><span class="lbl">مسیر فعلی</span><div>${fwdPath(f)}</div></div>` : ""}
@@ -4491,23 +4492,31 @@
       <footer><span class="grow"></span><button class="btn ghost" data-act="close">انصراف</button><button class="btn primary" data-act="add-server-go">${I.plus(16)} افزودن سرور</button></footer>`;
   }
 
+  // A forward goes on a smart tunnel as a whole (it follows the active
+  // member), never on one of its members: those are the smart tunnel's.
+  const fwdSmarts = () => smarts().filter((g) => g.owned);
+  const smartMember = (name) => smarts().some((g) => g.members.includes(name));
+  const smartTitle = (g) => { const p = peer(g.peer), a = tunnel(g.active); return `هوشمند ${g.label || g.name} به ${p ? plabel(p) : g.peer}${a ? ` (اکنون ${kindTitle(a)})` : ""}`; };
+
   function addForwardView() {
-    const f = S.form, ts = visible().filter((t) => !t.managed);
-    if (!f.tunnel && ts.length) f.tunnel = ts[0].name;
-    const t = tunnel(f.tunnel), remote = t && !t.peer;
+    const f = S.form, gs = fwdSmarts(), ts = visible().filter((t) => !t.managed && !smartMember(t.name));
+    if (!f.tunnel) f.tunnel = gs.length ? gs[0].name : ts.length ? ts[0].name : "";
+    const sm = gs.find((g) => g.name === f.tunnel);
+    const t = tunnel(f.tunnel), remote = t && !t.peer, any = gs.length + ts.length;
     f.mode = fwdModeFor(t, f.mode);
     return html`${modalHead("فوروارد پورت جدید")}
-      <div class="body">${ts.length ? html`<div class="grid2">
-          <div class="field full"><label for="f-t">از طریق تانل</label><select id="f-t" class="input" data-bind="form.tunnel" data-redraw="1">${ts.map((x) => html`<option value="${x.name}" ${f.tunnel === x.name ? "selected" : ""}>${tname(x)} به ${pname(x.peer) || x.far_ip} (${x.there4 || x.there6 || kindTitle(x)})</option>`)}</select></div>
+      <div class="body">${any ? html`<div class="grid2">
+          <div class="field full"><label for="f-t">از طریق تانل</label><select id="f-t" class="input" data-bind="form.tunnel" data-redraw="1">${gs.length ? html`<optgroup label="تانل‌های هوشمند">${gs.map((g) => html`<option value="${g.name}" ${f.tunnel === g.name ? "selected" : ""}>${smartTitle(g)}</option>`)}</optgroup><optgroup label="تانل‌های دیگر">` : ""}${ts.map((x) => html`<option value="${x.name}" ${f.tunnel === x.name ? "selected" : ""}>${tname(x)} به ${pname(x.peer) || x.far_ip} (${x.there4 || x.there6 || kindTitle(x)})</option>`)}${gs.length ? html`</optgroup>` : ""}</select>
+            ${sm ? html`<span class="help">ترافیک همیشه از عضو فعال تانل هوشمند می‌رود و با عوض شدن آن، خودش جابه‌جا می‌شود؛ پشتیبان جدا لازم نیست.</span>` : ""}</div>
           <div class="field"><label for="f-p">پورت(های) این سرور</label><input id="f-p" class="input ltr" data-bind="form.ports" value="${f.ports || ""}" placeholder="443, 2053-2096"></div>
           <div class="field"><label for="f-to">پورت مقصد (اختیاری)</label><input id="f-to" class="input ltr" type="number" data-bind="form.to" value="${f.to || ""}" placeholder="همان پورت"></div>
           <div class="field"><span class="lbl">پروتکل</span><div class="seg">${fwdProtos(f.mode).map((p) => html`<button type="button" class="${fwdProto(f.mode, f.proto || "both") === p ? "on" : ""}" data-act="set" data-path="form.proto" data-value="${p}">${p === "both" ? "TCP + UDP" : p.toUpperCase()}</button>`)}</div></div>
           ${t && t.stream ? streamModeNote : html`${modeField("form", f.mode, remote)}${sitHint(t && !remote && t.mode, f.mode)}`}
           ${pverField("form", f, f.mode)}
           ${targetField("form", f, f.mode)}
-          ${backupField("form", f, f.tunnel)}
+          ${sm ? "" : backupField("form", f, f.tunnel)}
         </div>` : html`<div class="muted">اول یک تانل بسازید.</div>`}</div>
-      <footer><span class="grow"></span><button class="btn ghost" data-act="close">انصراف</button><button class="btn primary" data-act="add-forward-go" ${ts.length ? "" : "disabled"}>${I.plus(16)} افزودن فوروارد</button></footer>`;
+      <footer><span class="grow"></span><button class="btn ghost" data-act="close">انصراف</button><button class="btn primary" data-act="add-forward-go" ${any ? "" : "disabled"}>${I.plus(16)} افزودن فوروارد</button></footer>`;
   }
 
   function addProxyView() {
