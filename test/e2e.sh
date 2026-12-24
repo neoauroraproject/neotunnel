@@ -102,9 +102,17 @@ busypid=$!
 sleep 50
 grep -q "tunnel t1.*restarting" "$WORK/hub.log" && fail "t1 restarted while it carried traffic"
 kill $busypid 2>/dev/null; rm -f "$WORK/www/busy"
-for i in $(seq 60); do grep -q "tunnel t1.*restarting it on both servers" "$WORK/hub.log" && break; sleep 1; done
+t1idx() { ip -n "$1" -o link show nt-t1 2>/dev/null | cut -d: -f1; }
+was_hub=$(t1idx $HUB) was_edge=$(t1idx $EDGE)
+for i in $(seq 300); do grep -q "tunnel t1.*restarting it on both servers" "$WORK/hub.log" && break; sleep 0.2; done
 grep -q "tunnel t1.*restarting it on both servers" "$WORK/hub.log" || fail "an idle tunnel losing its probes was not restarted"
 ip netns exec $EDGE nft delete table inet e2e_probe
+# The log line comes before the restart: wait for the new interfaces.
+for i in $(seq 30); do
+  h=$(t1idx $HUB || true) e=$(t1idx $EDGE || true)
+  [ -n "$h" ] && [ -n "$e" ] && [ "$h" != "$was_hub" ] && [ "$e" != "$was_edge" ] && break
+  sleep 1
+done
 for i in $(seq 30); do ip netns exec $HUB ping -c 1 -W 1 10.77.0.2 >/dev/null 2>&1 && break; sleep 1; done
 pass "a tunnel carrying traffic keeps going when its probes are lost; an idle one is restarted"
 

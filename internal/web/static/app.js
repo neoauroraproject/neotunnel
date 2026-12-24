@@ -3412,6 +3412,12 @@
     e = e || "";
     const stl = e.match(/(upload|download): traffic stops: pings pass, but data stood still after ([\d.]+) s/);
     if (stl) return `پینگ رد می‌شود ولی ترافیک واقعی نه: ${stl[1] === "upload" ? "ارسال" : "دریافت"} بعد از ${stl[2]} ثانیه کاملاً ایستاد. فایروال یا فیلترینگ مسیر جریان را می‌بُرد؛ پورت یا نوع تانل را عوض کنید. اگر FakeTCP است، اول هر دو سرور را به آخرین نسخه‌ی NeoTunnel برسانید.`;
+    if (/a pool's name must be/.test(e)) return "نام پریست را بنویسید (۱ تا ۳۲ نویسه).";
+    if (/is a ready-made pool and can't be changed/.test(e)) return "این نام مال یک پریست آماده است؛ نام دیگری بگذارید.";
+    if (/a pool named .* already exists/.test(e)) return "پریستی با این نام هست؛ نام دیگری بگذارید.";
+    if (/give an IPv4 or IPv6 range/.test(e)) return "یک محدوده‌ی IPv4 یا IPv6 بنویسید.";
+    const badRange = e.match(/"(.*)" is not a range like/);
+    if (badRange) return `«${badRange[1]}» محدوده‌ی درستی نیست؛ نمونه‌ی درست: 10.50.0.0/16`;
     if (/no traffic passes/.test(e)) return "بسته‌ها از این مسیر رد نشدند: مسیر یا فایروال ارائه‌دهنده این نوع ترافیک را نمی‌گذارد.";
     const m = e.match(/skipped: tunnel ([\w-]+)/);
     if (m) return `تست نشد: تانل ${m[1]} همین دو آدرس را با همین نوع گرفته و کرنل دومی را نمی‌پذیرد.`;
@@ -4865,7 +4871,7 @@
   // data-bind paths: "wiz.port", "form.ports", "tset.<name>.mtu", "fwdEdit.<k>.mode", "defs.padding".
   function setPath(path, value) {
     const parts = path.split(".");
-    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, nx: S.nx, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid, restore: S.restore };
+    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, nx: S.nx, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid, pe: S.pe, restore: S.restore };
     let obj = roots[parts[0]];
     if (!obj) return;
     if (parts[0] === "fwdEdit") { obj = obj[parts.slice(1, -1).join(".")]; if (!obj) return; obj[parts[parts.length - 1]] = value; return; }
