@@ -338,7 +338,7 @@ func (h *Hub) accept(conn net.Conn, m *meter, raw *net.TCPConn, ekm []byte, isTL
 	conn.SetDeadline(time.Time{})
 	tcptun.Tune(raw, notSentLowat)
 	m.attach(g.ctr, g.lim)
-	ss, err := smux.Server(sc, smuxConfig())
+	ss, err := newSession(s.Name, sc, smux.Server)
 	if err != nil {
 		return false
 	}

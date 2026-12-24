@@ -8,8 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/xtaci/smux"
 )
 
 // errNoSession: no session is up to carry a stream.
@@ -23,7 +21,7 @@ type group struct {
 	lim  *limiter
 
 	mu   sync.Mutex
-	sess []*smux.Session
+	sess []*session
 	// prev is the group this one replaced while that one still carries
 	// connections: until this one has a session, new streams go there.
 	prev *group
@@ -103,7 +101,7 @@ func (g *group) sleep(d time.Duration) bool {
 
 // dial opens a session on the first port that takes it, starting with the
 // one that worked last.
-func (g *group) dial() (*smux.Session, error) {
+func (g *group) dial() (*session, error) {
 	ports := g.spec.PortList()
 	if len(ports) == 0 {
 		return nil, errors.New("the tunnel has no port")
@@ -116,7 +114,7 @@ func (g *group) dial() (*smux.Session, error) {
 		if k < len(ports)-1 {
 			timeout = fallbackTimeout
 		}
-		var s *smux.Session
+		var s *session
 		if s, err = g.dialPort(ports[i], timeout); err == nil {
 			g.last.Store(int32(i))
 			return s, nil
@@ -128,7 +126,7 @@ func (g *group) dial() (*smux.Session, error) {
 	return nil, err
 }
 
-func (g *group) add(s *smux.Session) {
+func (g *group) add(s *session) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sess = append(g.sess, s)
@@ -140,7 +138,7 @@ func (g *group) add(s *smux.Session) {
 	}
 }
 
-func (g *group) remove(s *smux.Session) {
+func (g *group) remove(s *session) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for i, x := range g.sess {
@@ -153,17 +151,17 @@ func (g *group) remove(s *smux.Session) {
 }
 
 // serve takes the streams the far end opens on s until s ends.
-func (g *group) serve(s *smux.Session) {
+func (g *group) serve(s *session) {
 	for {
 		st, err := s.AcceptStream()
 		if err != nil {
 			return
 		}
-		go g.stream(st)
+		go g.stream(s.stream(st))
 	}
 }
 
-func (g *group) stream(st *smux.Stream) {
+func (g *group) stream(st *Stream) {
 	st.SetReadDeadline(time.Now().Add(dialTimeout))
 	var t [1]byte
 	if _, err := io.ReadFull(st, t[:]); err != nil {
@@ -175,14 +173,14 @@ func (g *group) stream(st *smux.Stream) {
 	switch t[0] {
 	case streamRelay:
 		if h := g.hub.handler.Load(); h != nil {
-			(*h)(g.spec, &Stream{st})
+			(*h)(g.spec, st)
 			return
 		}
 	case streamPing:
 		st.Write(t[:])
 	case streamProbe:
 		if a := g.hub.probe.Load(); a != nil {
-			probeTo(*a, &Stream{st})
+			probeTo(*a, st)
 			return
 		}
 	}
@@ -210,10 +208,10 @@ func probeTo(addr string, st *Stream) {
 }
 
 // pick is the live session with the fewest streams.
-func (g *group) pick() *smux.Session {
+func (g *group) pick() *session {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var best *smux.Session
+	var best *session
 	for _, s := range g.sess {
 		if s.IsClosed() {
 			continue
@@ -223,19 +221,6 @@ func (g *group) pick() *smux.Session {
 		}
 	}
 	return best
-}
-
-// Stream is one stream of a session as a net.Conn that half-closes.
-type Stream struct{ *smux.Stream }
-
-// WriteTo ends cleanly at the far end's end of data (smux reports io.EOF,
-// which a copy would take for a broken connection).
-func (s *Stream) WriteTo(w io.Writer) (int64, error) {
-	n, err := s.Stream.WriteTo(w)
-	if err == io.EOF {
-		err = nil
-	}
-	return n, err
 }
 
 // open starts a stream of type t, waiting a little for a session when none
@@ -250,10 +235,13 @@ func (g *group) open(t byte) (*Stream, error) {
 			}
 		}
 		if s != nil {
-			st, err := s.OpenStream()
+			raw, err := s.OpenStream()
 			if err == nil {
+				st := s.stream(raw)
+				st.SetWriteDeadline(time.Now().Add(openWait))
 				if _, err = st.Write([]byte{t}); err == nil {
-					return &Stream{st}, nil
+					st.SetWriteDeadline(time.Time{})
+					return st, nil
 				}
 				st.Close()
 			}
@@ -273,8 +261,30 @@ func (g *group) previous() *group {
 	return g.prev
 }
 
-// ping measures one round trip over a session.
+// ping measures one round trip over a session. It answers in time even when
+// a session takes no new stream (smux may wait half a minute to say so): the
+// health rounds of every tunnel wait for it.
 func (g *group) ping(timeout time.Duration) (time.Duration, error) {
+	type result struct {
+		rtt time.Duration
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		rtt, err := g.pingOnce(timeout)
+		done <- result{rtt, err}
+	}()
+	t := time.NewTimer(openWait + timeout)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		return r.rtt, r.err
+	case <-t.C:
+		return 0, errors.New("no answer from the tunnel's sessions")
+	}
+}
+
+func (g *group) pingOnce(timeout time.Duration) (time.Duration, error) {
 	st, err := g.open(streamPing)
 	if err != nil {
 		return 0, err

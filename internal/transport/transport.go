@@ -97,17 +97,22 @@ const (
 	// what is in flight, so streams sharing it don't wait behind a long
 	// queue (see tcptun.Tune).
 	notSentLowat = 256 << 10
+	// maxReceive is what a session buffers for all its streams together,
+	// maxStream for one of them (its window).
+	maxReceive = 64 << 20
+	maxStream  = 4 << 20
 )
 
 // smuxConfig: protocol 2 gives each stream its own window, so one slow user
 // can't fill the session's buffer and stall the others. Frames of 16 KiB
-// keep the mux's cost (8 bytes a frame) under 0.1%.
+// keep the mux's cost (8 bytes a frame) under 0.1%. The session's buffer holds
+// 16 full windows; see stall.go for what happens when users fill it.
 func smuxConfig() *smux.Config {
 	c := smux.DefaultConfig()
 	c.Version = 2
 	c.MaxFrameSize = 16 << 10
-	c.MaxReceiveBuffer = 32 << 20
-	c.MaxStreamBuffer = 4 << 20
+	c.MaxReceiveBuffer = maxReceive
+	c.MaxStreamBuffer = maxStream
 	c.KeepAliveInterval = 10 * time.Second
 	c.KeepAliveTimeout = 40 * time.Second
 	return c

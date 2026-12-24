@@ -44,7 +44,7 @@ func preamble(tunnel, cipher string) []byte {
 }
 
 // dialPort opens one session to the far end on port.
-func (g *group) dialPort(port uint16, timeout time.Duration) (*smux.Session, error) {
+func (g *group) dialPort(port uint16, timeout time.Duration) (*session, error) {
 	s := g.spec
 	to := netip.AddrPortFrom(s.Remote, port)
 	d := net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
@@ -99,7 +99,7 @@ func (g *group) dialPort(port uint16, timeout time.Duration) (*smux.Session, err
 		}
 		return nil, fmt.Errorf("handshake with %s: %w", to, err)
 	}
-	ss, err := smux.Client(sc, smuxConfig())
+	ss, err := newSession(s.Name, sc, smux.Client)
 	if err != nil {
 		c.Close()
 		return nil, err

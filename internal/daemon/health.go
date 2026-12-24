@@ -70,9 +70,14 @@ func pingRound(ctx context.Context, addr string) (sent, got int, rtt time.Durati
 }
 
 // streamRound pings a connection tunnel's far end roundSize times over its
-// sessions, like pingRound.
-func streamRound(hub *transport.Hub, name string) (sent, got int, rtt time.Duration) {
+// sessions, like pingRound. busy: the tunnel carried users' traffic meanwhile,
+// so an answer that came late waited behind it (a speed test fills the path)
+// and says nothing against the tunnel. Either direction counts: over TCP,
+// bytes keep going out only while the far end takes them.
+func streamRound(hub *transport.Hub, name string) (sent, got int, rtt time.Duration, busy bool) {
 	var sum time.Duration
+	start := time.Now()
+	before, _ := hub.State(name)
 	for i := range roundSize {
 		if i > 0 {
 			time.Sleep(200 * time.Millisecond)
@@ -87,7 +92,10 @@ func streamRound(hub *transport.Hub, name string) (sent, got int, rtt time.Durat
 	if got > 0 {
 		rtt = sum / time.Duration(got)
 	}
-	return roundSize, got, rtt
+	after, ok := hub.State(name)
+	least := uint64(busyBps * time.Since(start).Seconds() / 8)
+	busy = ok && (after.Rx-before.Rx >= least || after.Tx-before.Tx >= least)
+	return roundSize, got, rtt, busy
 }
 
 // monitorHealth pings the far inner address of every tunnel and records the
@@ -117,8 +125,8 @@ func monitorHealth(ctx context.Context, id *identity.Identity, tr *health.Tracke
 					wg.Add(1)
 					go func(name string) {
 						defer wg.Done()
-						sent, got, rtt := streamRound(hub, name)
-						tr.RecordRound(name, sent, got, rtt)
+						sent, got, rtt, busy := streamRound(hub, name)
+						tr.RecordRoundBusy(name, sent, got, rtt, busy)
 					}(tn.Name)
 					continue
 				}
