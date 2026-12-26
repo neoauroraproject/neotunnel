@@ -30,21 +30,21 @@ const (
 // Family is the family of a test by its name.
 func Family(name string) string {
 	switch name {
-	case "6to4", "6to4-gre", "gre", "ipip", "gretap", "l2tpv3":
+	case "6to4", "6to4-gre", "gre", "ipip", "gretap", "l2tpv3", "eoip":
 		return FamilyRaw
-	case "tcp", "tcpmux", "tlsmux":
+	case "tcp", "tcpmux", "tlsmux", "obfs-tcp":
 		return FamilyTCP
-	case "dns":
+	case "obfs-dns":
 		return FamilyDNS
 	}
 	return FamilyUDP
 }
 
 // DefaultTests are the tests a group is made from when Allow is empty:
-// the protocols that carry IPv4 with the least overhead. Ethernet ones
-// (GRETAP, VXLAN, GENEVE, L2TPv3) only add headers for this, and
-// connection tunnels have no address the fixed one can route through.
-var DefaultTests = []string{"6to4", "6to4-udp", "6to4-gre", "gre", "ipip", "wireguard", "tcp"}
+// every protocol that carries IPv4, the ones with the least overhead first.
+// Connection tunnels have no address the fixed one can route through.
+var DefaultTests = []string{"6to4", "6to4-udp", "6to4-gre", "gre", "ipip", "wireguard", "tcp",
+	"obfs", "obfs-tcp", "obfs-dns", "gretap", "vxlan", "geneve", "l2tpv3", "l2tpv3-udp", "eoip"}
 
 // Allowed reports whether the test name may make a member of g.
 func Allowed(g config.Smart, name string) bool {

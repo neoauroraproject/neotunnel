@@ -77,7 +77,7 @@ func TestDefaultUnchanged(t *testing.T) {
 		{"BenchNet6", fmt.Sprintf(d.BenchNet6, 3), "fd4e:5400:3::/64"},
 		{"CheckNet4", fmt.Sprintf(d.CheckNet4, 3), "10.79.3.0/30"},
 		{"CheckNet6", fmt.Sprintf(d.CheckNet6, 3), "fd4e:5700:3::/64"},
-		{"FixedPorts", d.FixedPorts(), []int{7711, 7712, 7713, 40417, 40418, 40419, 40420, 40421, 40422}},
+		{"FixedPorts", d.FixedPorts(), []int{7711, 7712, 7713, 40417, 40418, 40419, 40420, 40421, 40422, 40423, 40424}},
 	} {
 		if !reflect.DeepEqual(c.got, c.want) {
 			t.Errorf("default %s = %v, want %v", c.name, c.got, c.want)

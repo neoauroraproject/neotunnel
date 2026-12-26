@@ -174,6 +174,17 @@ func (s *Server) routes(m *http.ServeMux) {
 		ch, err := b.SetSmart(r.PathValue("name"), req)
 		reply(w, ch, err)
 	}))
+	m.HandleFunc("POST /api/smart/{name}/forwards", s.changing(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Forwards []manage.ForwardRef `json:"forwards"`
+		}
+		if readJSON(r, &req) != nil {
+			fail(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		ch, err := b.SmartTakeForwards(r.PathValue("name"), req.Forwards)
+		reply(w, ch, err)
+	}))
 	m.HandleFunc("POST /api/smart/{name}/suggest", s.changing(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Accept bool `json:"accept"`

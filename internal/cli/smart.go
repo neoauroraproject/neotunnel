@@ -22,7 +22,7 @@ func smartCmd() *cobra.Command {
 		Use:   "smart",
 		Short: "Smart tunnels: one fixed path to a server over the best protocol, with reserves ready",
 	}
-	cmd.AddCommand(smartNewCmd(), smartListCmd(), smartShowCmd(), smartSetCmd(), smartRemoveCmd(), smartOrderCmd())
+	cmd.AddCommand(smartNewCmd(), smartListCmd(), smartShowCmd(), smartSetCmd(), smartRemoveCmd(), smartOrderCmd(), smartTakeCmd())
 	return cmd
 }
 
@@ -182,6 +182,91 @@ func smartListCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func smartTakeCmd() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "take <name> [ports...]",
+		Short: "Move ports already forwarded on other tunnels to the same server onto a smart tunnel",
+		Long: "Moves forwards of other tunnels to the same server onto the smart tunnel, all in\n" +
+			"one change. Name each by its ports as \"forward list\" shows them, or --all for\n" +
+			"every one that can move (nat and proxy modes). Their traffic counts stay.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireRoot(); err != nil {
+				return err
+			}
+			if len(args) == 0 || (len(args) == 1) != all {
+				return fmt.Errorf("give the smart tunnel's name and the ports to move, or --all")
+			}
+			st, err := loadNode()
+			if err != nil {
+				return err
+			}
+			g, ok := st.SmartGroup(args[0])
+			if !ok {
+				return fmt.Errorf("unknown smart tunnel %q", args[0])
+			}
+			can, _ := movable(st, *g)
+			refs := can
+			if !all {
+				refs = nil
+				for _, p := range args[1:] {
+					n := len(refs)
+					for _, f := range st.Forwards {
+						if f.Node == st.Self && !f.Fetch && f.Ports == p && f.Tunnel != g.Name {
+							refs = append(refs, manage.ForwardRef{Tunnel: f.Tunnel, Ports: f.Ports, Proto: f.Proto})
+						}
+					}
+					if len(refs) == n {
+						return fmt.Errorf("no other tunnel forwards %s", p)
+					}
+				}
+			}
+			ch, err := manage.SmartTakeForwards(g.Name, refs)
+			if err != nil {
+				return err
+			}
+			printChange(ch)
+			success("moved to %s: %s", g.Name, refPorts(refs))
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "every port that can move")
+	return cmd
+}
+
+// movable splits this server's forwards on other tunnels to g's server into
+// those that can move to g and why the others can't.
+func movable(st *config.State, g config.Smart) (can []manage.ForwardRef, cant []string) {
+	for _, f := range st.Forwards {
+		if f.Node != st.Self || f.Fetch || f.Tunnel == g.Name {
+			continue
+		}
+		far := ""
+		if t, ok := st.Tunnel(f.Tunnel); ok {
+			far = farName(st, *t)
+		} else if o, ok := st.SmartGroup(f.Tunnel); ok {
+			far = o.Nodes[1]
+		}
+		if far != g.Nodes[1] {
+			continue
+		}
+		if err := manage.SmartMovable(st, g, f); err != nil {
+			cant = append(cant, err.Error())
+			continue
+		}
+		can = append(can, manage.ForwardRef{Tunnel: f.Tunnel, Ports: f.Ports, Proto: f.Proto})
+	}
+	return can, cant
+}
+
+func refPorts(refs []manage.ForwardRef) string {
+	ps := make([]string, len(refs))
+	for i, r := range refs {
+		ps[i] = r.Ports
+	}
+	return strings.Join(ps, ", ")
 }
 
 func smartRemoveCmd() *cobra.Command {

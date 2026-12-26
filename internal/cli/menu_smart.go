@@ -125,7 +125,7 @@ func (s *session) newSmart() {
 		return
 	}
 	req.Forward = strings.TrimSpace(fwd)
-	if !s.t.confirm("Test every protocol to "+bold(p.Name)+" (about 1-2 minutes) and make smart tunnel "+bold(req.Name)+"?", true) {
+	if !s.t.confirm("Test every protocol to "+bold(p.Name)+" (about 2-4 minutes) and make smart tunnel "+bold(req.Name)+"?", true) {
 		return
 	}
 	s.page("Smart tunnel "+req.Name+" → "+p.Name, func() error {
@@ -185,6 +185,7 @@ func (s *session) smartActions(name string) {
 			{"Profile", set.Profile, !own},
 			{"Reserves", fmt.Sprintf("%d", set.Reserves), !own},
 			{"Sensitivity", sense + " · how soon a silent member is given up", !own},
+			{"Bring ports here", "ports of your other tunnels to this server", !own},
 			{"Remove", "with its members and forwards, on both servers", !own},
 		}
 		title := "Smart tunnel " + shown(g.Label, g.Name)
@@ -227,6 +228,8 @@ func (s *session) smartActions(name string) {
 				apply(func(x *manage.SmartSettings) { x.Sense = ss[i] })
 			}
 		case 5:
+			s.takePorts(name)
+		case 6:
 			if s.t.confirm("Remove smart tunnel "+bold(name)+" with its members and forwards on both servers?", false) {
 				s.page("Removing "+name, func() error {
 					ch, err := manage.RemoveSmart(name)
@@ -240,6 +243,56 @@ func (s *session) smartActions(name string) {
 				return
 			}
 		}
+	}
+}
+
+// takePorts moves forwards of other tunnels to the same server onto the
+// smart tunnel named name, one at a time or all.
+func (s *session) takePorts(name string) {
+	for {
+		st, err := loadNode()
+		if err != nil {
+			return
+		}
+		g, ok := st.SmartGroup(name)
+		if !ok {
+			return
+		}
+		can, cant := movable(st, *g)
+		if len(can) == 0 {
+			s.page("Bring ports to "+name, func() error {
+				for _, c := range cant {
+					warn("%s", c)
+				}
+				info("no port on your other tunnels to %s can move", g.Nodes[1])
+				return nil
+			})
+			return
+		}
+		items := []item{{"All of them", refPorts(can), false}}
+		for _, r := range can {
+			items = append(items, item{r.Ports, r.Proto + " via " + r.Tunnel, false})
+		}
+		for _, c := range cant {
+			items = append(items, item{c, "", true})
+		}
+		c := s.choose("Bring which ports to "+name+"?", items, 0)
+		if s.quit || c < 0 {
+			return
+		}
+		refs := can
+		if c > 0 {
+			refs = can[c-1 : c]
+		}
+		s.page("Bring ports to "+name, func() error {
+			ch, err := manage.SmartTakeForwards(name, refs)
+			if err != nil {
+				return err
+			}
+			printChange(ch)
+			success("moved to %s: %s", name, refPorts(refs))
+			return nil
+		})
 	}
 }
 

@@ -556,6 +556,12 @@ func runBench(peer string, o bench.Options, only map[string]bool) error {
 			fmt.Println()
 			success("fastest tunnel: %s", bold(res.Title))
 			cmd := fmt.Sprintf("%s quick %s --mode %s", instance.Current().Command, p.Name, res.Mode)
+			switch res.Name {
+			case "obfs-tcp":
+				cmd += " --carrier " + config.CarrierFakeTCP
+			case "obfs-dns":
+				cmd += " --carrier " + config.CarrierDNS
+			}
 			if res.Port != 0 {
 				cmd += fmt.Sprintf(" --port %d", res.Port)
 			}

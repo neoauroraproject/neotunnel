@@ -175,11 +175,13 @@ func (r *Runner) runWave(ctx context.Context, wave []Candidate, index map[string
 		defer cancel()
 		r.client.BenchDown(cctx, peerNames)
 	}()
+	// Long enough for the last one's turn at the speed test.
+	ttl := max(300*time.Second, min(30*time.Minute, time.Minute+time.Duration(len(wave))*(2*r.Opts.Duration+5*time.Second)))
 	for _, c := range wave {
 		upWG.Add(1)
 		go func(c Candidate) {
 			defer upWG.Done()
-			up, err := r.bringUp(ctx, c, 300*time.Second)
+			up, err := r.bringUp(ctx, c, ttl)
 			upMu.Lock()
 			defer upMu.Unlock()
 			if err != nil {

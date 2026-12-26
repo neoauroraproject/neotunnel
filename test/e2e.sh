@@ -1291,6 +1291,17 @@ wait_for 30 ip netns exec $HUB ping -c 1 -W 1 10.76.0.2 >/dev/null || fail "smar
 code=$(http_code http://198.18.0.1:8099/)
 [ "$code" = 200 ] || fail "smart: forward on the group ($code)"
 pass "smart tunnel made: fixed addresses on both ends, ping and a forward on them"
+# Ports of another tunnel to the same server move onto it, all or none.
+in_hub tunnel add mv1 --kind gre --peer edge >/dev/null || fail "add mv1"
+in_hub forward add mv1 8097 --proto tcp --to 8099 >/dev/null || fail "forward 8097"
+in_hub forward add mv1 8098 --proto tcp --to 8099 --mode relay >/dev/null || fail "forward 8098"
+in_hub smart take de 8097 8098 >/dev/null 2>&1 && fail "smart take moved a relay port"
+in_hub forward list | grep -qE "8097 .*mv1" || { in_hub forward list; fail "smart take moved one of the ports alone"; }
+in_hub smart take de 8097 >/dev/null || fail "smart take"
+in_hub forward list | grep -qE "8097 .*de" || { in_hub forward list; fail "8097 did not move to de"; }
+wait_for 10 sh -c "[ \"\$(ip netns exec $CLIENT curl -s -o /dev/null -m 5 -w '%{http_code}' http://198.18.0.1:8097/)\" = 200 ]" || fail "8097 on the smart tunnel"
+in_hub tunnel rm mv1 >/dev/null || fail "remove mv1"
+pass "a port moved from another tunnel onto the smart tunnel, and a relay port stayed"
 via() { ip -n "$1" route get "$2" | grep -o 'dev [^ ]*' | cut -d' ' -f2; }
 active=$(via $HUB 10.76.0.2)
 in_hub smart set de --back-after 15 >/dev/null || fail "smart set"

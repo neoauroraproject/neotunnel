@@ -101,7 +101,7 @@ type Instance struct {
 	ProbePort       int `json:"probe_port"`
 	RelayPort       int `json:"relay_port"`
 	FetchPort       int `json:"fetch_port"`
-	BenchPort       int `json:"bench_port"` // first of 6 test ports
+	BenchPort       int `json:"bench_port"` // first of 8 test ports
 	// Random ports (agent, panel, relays, connection tunnels): [PortMin, PortMax).
 	PortMin int `json:"port_min"`
 	PortMax int `json:"port_max"`
@@ -178,7 +178,7 @@ func (i *Instance) UnitPath() string { return "/etc/systemd/system/" + i.Unit + 
 // its configuration says (the legacy agent port only on old nodes).
 func (i *Instance) FixedPorts() []int {
 	out := []int{i.ProbePort, i.RelayPort, i.FetchPort}
-	for p := i.BenchPort; p < i.BenchPort+6; p++ {
+	for p := i.BenchPort; p < i.BenchPort+8; p++ {
 		out = append(out, p)
 	}
 	return out

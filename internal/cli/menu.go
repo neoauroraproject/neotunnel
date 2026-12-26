@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1167,6 +1168,27 @@ func localTunnels(st *config.State) []config.Tunnel {
 	return out
 }
 
+// forwardPaths are what a forward can go through, the smart tunnels made
+// here first: their names, and their lines in a menu. Members aren't
+// offered: their group moves traffic between them.
+func forwardPaths(st *config.State, ts []config.Tunnel) (names []string, items []item) {
+	member := map[string]bool{}
+	for _, g := range st.Smart {
+		names = append(names, g.Name)
+		items = append(items, item{shown(g.Label, g.Name), "smart tunnel → " + g.Nodes[1], false})
+		for _, m := range g.Members {
+			member[m] = true
+		}
+	}
+	for _, t := range ts {
+		if !member[t.Name] {
+			names = append(names, t.Name)
+			items = append(items, tunnelItem(st, t, true))
+		}
+	}
+	return names, items
+}
+
 func (s *session) forwards() {
 	sel := 0
 	for {
@@ -1191,17 +1213,13 @@ func (s *session) forwards() {
 		case sel < 0:
 			return
 		case sel == len(st.Forwards):
-			local := localTunnels(st)
-			if len(local) == 0 {
+			names, items := forwardPaths(st, localTunnels(st))
+			if len(names) == 0 {
 				s.page("Port forwarding", func() error { return fmt.Errorf("create a tunnel first") })
 				continue
 			}
-			items := make([]item, len(local))
-			for i, t := range local {
-				items[i] = tunnelItem(st, t, true)
-			}
 			if c := s.choose("Forward ports · through which tunnel?", items, 0); c >= 0 {
-				s.addForward(local[c].Name)
+				s.addForward(names[c])
 			}
 		default:
 			s.forwardActions(st.Forwards[sel].Tunnel, st.Forwards[sel].Ports)
@@ -1290,20 +1308,15 @@ func (s *session) forwardActions(tunnel, ports string) {
 			}
 			r.Proto = p
 		case 3:
-			local := localTunnels(st)
-			items := make([]item, len(local))
-			at := 0
-			for i, t := range local {
-				items[i] = tunnelItem(st, t, true)
-				if t.Name == f.Tunnel {
-					at = i
-				}
-			}
-			c := s.choose("Forward "+f.Ports+" · through which tunnel?", items, at)
-			if c < 0 || local[c].Name == f.Tunnel {
+			names, items := forwardPaths(st, localTunnels(st))
+			c := s.choose("Forward "+f.Ports+" · through which tunnel?", items, max(0, slices.Index(names, f.Tunnel)))
+			if c < 0 || names[c] == f.Tunnel {
 				continue
 			}
-			r.Tunnel = local[c].Name
+			r.Tunnel = names[c]
+			if _, smart := st.SmartGroup(r.Tunnel); smart {
+				r.Backups, r.Best = nil, false // the group has its reserves
+			}
 		case 4:
 			if s.t.confirm("Remove the forward of "+bold(f.Ports)+" via "+f.Tunnel+"?", false) {
 				s.page("Removing forward", func() error {

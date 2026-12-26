@@ -14,6 +14,7 @@ import (
 	"neotunnel/internal/config"
 	"neotunnel/internal/engine"
 	"neotunnel/internal/instance"
+	"neotunnel/internal/sysinfo"
 )
 
 // up is a candidate running on both ends: the interfaces to remove after
@@ -35,6 +36,7 @@ const portTries = 4
 // doesn't fail the test.
 func (r *Runner) bringUp(ctx context.Context, c Candidate, ttl time.Duration) (up, error) {
 	var err error
+	c = r.withAES(c)
 	for try := 0; try < portTries; try++ {
 		if try > 0 {
 			p, perr := freeTestPort()
@@ -49,11 +51,23 @@ func (r *Runner) bringUp(ctx context.Context, c Candidate, ttl time.Duration) (u
 		if err == nil {
 			return u, nil
 		}
-		if c.Port == 0 || !portTaken(err) || ctx.Err() != nil {
+		// The DNS carrier only passes for DNS on its own port.
+		if c.Port == 0 || c.Tunnels[0].Carrier == config.CarrierDNS || !portTaken(err) || ctx.Err() != nil {
 			return up{}, err
 		}
 	}
 	return up{}, err
+}
+
+// withAES tests NeoObfs on the cipher a tunnel of it would run on:
+// AES-128-GCM when both servers have the instructions.
+func (r *Runner) withAES(c Candidate) Candidate {
+	if c.Tunnels[0].Kind != config.KindObfs || !r.Peer.ObfsAES || r.Peer.AESNI == nil || !*r.Peer.AESNI || !sysinfo.AESNI() {
+		return c
+	}
+	c.Tunnels = append([]config.Tunnel(nil), c.Tunnels...)
+	c.Tunnels[0].ObfsAES = true
+	return c
 }
 
 // startBoth brings c up on the peer and here, and undoes both on failure.

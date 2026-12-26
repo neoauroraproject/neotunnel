@@ -526,6 +526,10 @@ func (l *Live) SetSmart(name string, set manage.SmartSettings) (manage.Change, e
 	return manage.SetSmart(name, set)
 }
 
+func (l *Live) SmartTakeForwards(name string, refs []manage.ForwardRef) (manage.Change, error) {
+	return manage.SmartTakeForwards(name, refs)
+}
+
 func (l *Live) SmartSuggest(name string, accept bool) (manage.Change, error) {
 	return manage.SmartSuggest(name, accept)
 }

@@ -562,8 +562,8 @@ func (r *smartRunner) rescue(g config.Smart) {
 func (r *smartRunner) movePorts(st *config.State, g config.Smart) {
 	for _, m := range g.Members {
 		set, port := manage.SettingsOf(st, m)
-		if port == 0 {
-			continue
+		if port == 0 || set.Carrier == config.CarrierDNS {
+			continue // DNS passes on its own port only
 		}
 		np, err := manage.RandomPort(st, "udp")
 		if err != nil {

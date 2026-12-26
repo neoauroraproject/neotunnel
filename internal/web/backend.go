@@ -58,6 +58,8 @@ type Backend interface {
 	RemoveSmart(name string) (manage.Change, error)
 	SmartOrder(name string, members []string, pinned string) (manage.Change, error)
 	SetSmart(name string, set manage.SmartSettings) (manage.Change, error)
+	// SmartTakeForwards moves other tunnels' forwards onto a smart tunnel.
+	SmartTakeForwards(name string, refs []manage.ForwardRef) (manage.Change, error)
 	SmartSuggest(name string, accept bool) (manage.Change, error)
 	// SmartHistory is a smart tunnel's last day ("24h") or week ("7d").
 	SmartHistory(name, rng string) (SmartHistory, error)

@@ -46,6 +46,9 @@ func (stub) SmartOrder(string, []string, string) (manage.Change, error) { return
 func (stub) SetSmart(string, manage.SmartSettings) (manage.Change, error) {
 	return manage.Change{}, nil
 }
+func (stub) SmartTakeForwards(string, []manage.ForwardRef) (manage.Change, error) {
+	return manage.Change{}, nil
+}
 func (stub) SmartSuggest(string, bool) (manage.Change, error)           { return manage.Change{}, nil }
 func (stub) SmartHistory(string, string) (web.SmartHistory, error)      { return web.SmartHistory{}, nil }
 func (stub) AddForward(manage.ForwardRequest) (manage.Change, error)    { return manage.Change{}, nil }

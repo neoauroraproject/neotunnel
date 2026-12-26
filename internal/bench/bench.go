@@ -96,7 +96,7 @@ type Candidate struct {
 }
 
 // BenchPort is the port used to test tunnels wrapped in UDP (and, +3, the
-// TCP transport; +4 and +5, the connection tunnels).
+// TCP transport; +4 and +5, the connection tunnels; +6 and +7, NeoObfs).
 var BenchPort = uint16(instance.Current().BenchPort)
 
 // Candidates returns the tests for an IPv4 underlay between self and peer.
@@ -120,6 +120,10 @@ func Candidates(self, peer string, selfAddr, peerAddr string) []Candidate {
 		}
 		return t
 	}
+	carried := func(t config.Tunnel, carrier string) config.Tunnel {
+		t.Carrier = carrier
+		return secret(t)
+	}
 	sit, ipip6, ip6gre := config.KindSIT, config.KindIPIP6, config.KindIP6GRE
 	return []Candidate{
 		{"6to4", "6to4 (SIT + IPIP6)", "6to4", 0, []config.Tunnel{mk("6to4-c", sit, "", 0), mk("6to4", ipip6, "6to4-c", 0)}},
@@ -135,6 +139,12 @@ func Candidates(self, peer string, selfAddr, peerAddr string) []Candidate {
 		{"l2tpv3", "L2TPv3 (L2)", "l2tpv3", 0, []config.Tunnel{mk("l2tp", config.KindL2TPv3, "", 0)}},
 		{"l2tpv3-udp", fmt.Sprintf("L2TPv3 on UDP %d", BenchPort+2), "l2tpv3", BenchPort + 2, []config.Tunnel{mk("l2tpu", config.KindL2TPv3, "", BenchPort+2)}},
 		{"tcp", fmt.Sprintf("TCP %d", BenchPort+3), "tcp", BenchPort + 3, []config.Tunnel{secret(mk("tcp", config.KindTCP, "", BenchPort+3))}},
+		{"obfs", fmt.Sprintf("NeoObfs on UDP %d", BenchPort+6), "obfs", BenchPort + 6, []config.Tunnel{secret(mk("obfs", config.KindObfs, "", BenchPort+6))}},
+		{"obfs-tcp", fmt.Sprintf("NeoObfs as TCP %d", BenchPort+7), "obfs", BenchPort + 7,
+			[]config.Tunnel{carried(mk("obfst", config.KindObfs, "", BenchPort+7), config.CarrierFakeTCP)}},
+		{"obfs-dns", "NeoObfs as DNS", "obfs", config.DNSPort,
+			[]config.Tunnel{carried(mk("obfsd", config.KindObfs, "", config.DNSPort), config.CarrierDNS)}},
+		{"eoip", "EoIP (L2)", "eoip", 0, []config.Tunnel{mk("eoip", config.KindEoIP, "", 0)}},
 		// Connection tunnels, the far server listening, as they are made by
 		// default; measured over their sessions.
 		{"tcpmux", fmt.Sprintf("TCP + mux on %d", BenchPort+4), "tcpmux", BenchPort + 4,

@@ -65,8 +65,8 @@ func TestPickProfiles(t *testing.T) {
 
 func TestAllowed(t *testing.T) {
 	g := config.Smart{}
-	if !Allowed(g, "gre") || Allowed(g, "vxlan") || Allowed(g, "tcpmux") {
-		t.Fatal("default tests: gre yes, vxlan and tcpmux no")
+	if !Allowed(g, "gre") || !Allowed(g, "vxlan") || !Allowed(g, "obfs") || Allowed(g, "tcpmux") {
+		t.Fatal("default tests: gre, vxlan and obfs yes, tcpmux no")
 	}
 	g.Deny = []string{"gre"}
 	if Allowed(g, "gre") {

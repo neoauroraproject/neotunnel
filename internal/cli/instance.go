@@ -165,7 +165,7 @@ func showInstance(in *instance.Instance, asJSON bool) error {
 		{"nft tables", strings.Join(in.Tables(), " ")},
 		{"ip rules", fmt.Sprintf("%d, %d, %d, %d", in.PrioPublic, in.PrioOuter, in.PrioMain, in.PrioReturn)},
 		{"fwmarks", fmt.Sprintf("0x%04x0000-0x%04xffff", in.MarkClass, in.MarkCheck)},
-		{"ports", fmt.Sprintf("probe %d, relay %d, downloads %d, tests %d-%d, random %d-%d", in.ProbePort, in.RelayPort, in.FetchPort, in.BenchPort, in.BenchPort+5, in.PortMin, in.PortMax-1)},
+		{"ports", fmt.Sprintf("probe %d, relay %d, downloads %d, tests %d-%d, random %d-%d", in.ProbePort, in.RelayPort, in.FetchPort, in.BenchPort, in.BenchPort+7, in.PortMin, in.PortMax-1)},
 		{"tunnel ports", fmt.Sprintf("WireGuard from %d, NeoObfs from %d, TCP from %d", in.WGPort, in.ObfsPort, in.TCPPort)},
 		{"inner pool", in.Pool4},
 	}

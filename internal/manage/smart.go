@@ -31,6 +31,8 @@ type SmartRequest struct {
 	// Forward, Proto: ports forwarded on the new group (optional).
 	Forward string `json:"forward,omitempty"`
 	Proto   string `json:"proto,omitempty"`
+	// Move brings forwards of other tunnels to the same server over to it.
+	Move []ForwardRef `json:"move,omitempty"`
 }
 
 // SmartOptions is the first test of a smart tunnel: shorter than a full
@@ -161,6 +163,9 @@ func CreateSmart(ctx context.Context, id *identity.Identity, req SmartRequest, p
 	if g.Profile == config.SmartBalanced {
 		g.Profile = ""
 	}
+	if _, err := smartMoves(st, g, req.Move); err != nil {
+		return config.Smart{}, nil, Change{}, err // before minutes of tests
+	}
 	tests := SmartTests(st, g, *p)
 	if len(tests) == 0 {
 		return config.Smart{}, nil, Change{}, fmt.Errorf("no protocol left to test: check the allowed and denied ones")
@@ -216,6 +221,9 @@ func CreateSmart(ctx context.Context, id *identity.Identity, req SmartRequest, p
 			return err
 		}
 		s.Smart = append(s.Smart, g)
+		if err := moveForwards(s, g, req.Move); err != nil {
+			return err
+		}
 		if req.Forward != "" {
 			if err := portsFree(s, fwd.Ports, fwd.Proto, ""); err != nil {
 				return err
@@ -226,6 +234,9 @@ func CreateSmart(ctx context.Context, id *identity.Identity, req SmartRequest, p
 	})
 	if err != nil {
 		return config.Smart{}, results, Change{}, err
+	}
+	if len(req.Move) > 0 {
+		afterForward(&ch)
 	}
 	made, _ := st.SmartGroup(g.Name)
 	ss := smart.Load()
@@ -341,11 +352,16 @@ func setMeasured(ms map[string]smart.Measured, key string, m smart.Measured) map
 // its tunnels to s.
 func addMember(s *config.State, g *config.Smart, p config.Peer, test, mode string, taken map[string]bool) (string, error) {
 	treq := TunnelRequest{Peer: p.Name, Mode: mode, Name: memberName(s, g.Name, taken)}
-	if test == "6to4-udp" {
-		// 6to4 on UDP: SIT wrapped in FOU, on a port of its own.
+	treq.Encrypt = config.EncryptAuto // plain until the path needs more; kinds with a cipher of their own keep it
+	switch test {
+	case "6to4-udp", "l2tpv3-udp":
+		// On UDP (FOU for 6to4), on a port of its own.
 		treq.Port = FreePort(s, config.KindWireGuard, p.Name)
-	}
-	if test == "wireguard" {
+	case "obfs-tcp":
+		treq.Carrier = config.CarrierFakeTCP
+	case "obfs-dns":
+		treq.Carrier = config.CarrierDNS
+	case "wireguard":
 		// Not WireGuard's own port, the first one networks block: the test
 		// that chose it ran on a high port too, and must hold for this one.
 		treq.Port = smartPort(s, p.Name)
