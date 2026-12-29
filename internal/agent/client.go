@@ -23,6 +23,7 @@ import (
 	"neotunnel/internal/identity"
 	"neotunnel/internal/mtr"
 	"neotunnel/internal/neoexit"
+	"neotunnel/internal/scout"
 	"neotunnel/internal/traffic"
 	"neotunnel/internal/version"
 )
@@ -393,6 +394,28 @@ func (c *Client) MTR(ctx context.Context, target string, rounds int) (mtr.Result
 	var r mtr.Result
 	err := c.do(ctx, "POST", "/v1/mtr", MTRRequest{Target: target, Rounds: rounds}, &r, nil)
 	return r, err
+}
+
+// ScoutStart asks the peer to run the connectivity tester's responder for
+// seconds, answering only the initiator at peerIP. It returns what the
+// responder could open (the busy ports it could not). Peers older than the
+// tester answer ErrUnsupported.
+func (c *Client) ScoutStart(ctx context.Context, run scout.RunID, key scout.Key, peerIP string, seconds int) (scout.Report, error) {
+	var r scout.Report
+	err := c.do(ctx, "POST", "/v1/scout/start",
+		ScoutStartRequest{Run: run.String(), Key: key.String(), PeerIP: peerIP, Seconds: seconds}, &r, nil)
+	return r, err
+}
+
+// ScoutReport pulls what the peer's responder has seen so far.
+func (c *Client) ScoutReport(ctx context.Context) (scout.Report, error) {
+	var r scout.Report
+	return r, c.do(ctx, "GET", "/v1/scout/report", nil, &r, nil)
+}
+
+// ScoutStop ends the peer's responder.
+func (c *Client) ScoutStop(ctx context.Context) error {
+	return c.do(ctx, "POST", "/v1/scout/stop", struct{}{}, nil, nil)
 }
 
 // ErrUnsupported is returned for calls the peer's version doesn't have.

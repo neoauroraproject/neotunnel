@@ -31,6 +31,7 @@ import (
 	"neotunnel/internal/mikrotik"
 	"neotunnel/internal/pmtu"
 	"neotunnel/internal/safe"
+	"neotunnel/internal/scout"
 	"neotunnel/internal/smart"
 	"neotunnel/internal/sysctl"
 	"neotunnel/internal/sysinfo"
@@ -658,6 +659,12 @@ func (l *Live) RenewPort(tunnel, ports string, days int, reset bool) (manage.Cha
 func (l *Live) MTR(ctx context.Context, name string, rounds int) (manage.MTRReport, error) {
 	return manage.MTR(ctx, l.ID, name, rounds)
 }
+
+func (l *Live) Scout(ctx context.Context, target string, opts scout.RunOptions, h manage.ScoutHooks) (scout.RunResult, error) {
+	return manage.Scout(ctx, l.ID, target, opts, h)
+}
+
+func (l *Live) Neoscout() *manage.Neoscout { return manage.FindNeoscout() }
 
 func (l *Live) PortClients(key string) (clients.Report, error) {
 	st, err := config.Load()

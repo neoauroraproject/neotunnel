@@ -81,6 +81,7 @@
     server: (s) => svg('<rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/><path d="M7 7.25h.01M7 16.75h.01M11 7.25h6M11 16.75h6"/>', s),
     ports: (s) => svg('<path d="M4 7h11"/><path d="m12 4 3 3-3 3"/><path d="M20 17H9"/><path d="m12 14-3 3 3 3"/>', s),
     gauge: (s) => svg('<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="m12 13 4-5"/><circle cx="12" cy="13" r="1.4"/>', s),
+    radar: (s) => svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12 19 6"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>', s),
     term: (s) => svg('<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M12.5 15H17"/>', s),
     gear: (s) => svg('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>', s),
     plus: (s) => svg('<path d="M12 5v14M5 12h14"/>', s),
@@ -255,6 +256,7 @@
     safe: store("nt-safe") === "1", safeSeen: store("nt-safe-seen") || "",
     jobs: [], job: null, pv: {}, night: {}, upgrading: {}, restarting: {}, prates: {}, dtab: {}, mtu: {}, ev: {}, evBusy: {}, tpr: store("nt-tpr") || "24h", priv: store("nt-priv") === "1", pm: null, fm: null,
     speed: Object.assign({ tunnel: "", peer: "", only: BENCH.map((b) => b[0]), secs: 10, streams: 8 }, (() => { try { return JSON.parse(store("nt-speed") || "{}"); } catch { return {}; } })()),
+    scout: { by: "", peer: "", ip: "", per: 2000, data: null, poll: 0 },
     // Graphs: the dashboard's range and source, the statistics page's range
     // and subject (the server or one tunnel), the drawer's range.
     hist: { range: store("nt-hist") || "24h", src: store("nt-hist-src") || "all" },
@@ -581,6 +583,13 @@
     ["ports", "پورت‌ها", I.ports], ["stats", "آمار", I.chart], ["speed", "تست سرعت", I.gauge], ["neoexit", "NeoExit", I.globe], ["settings", "تنظیمات", I.gear],
   ];
 
+  // «راه‌یاب» lives under the servers page as its second tab.
+  const navOn = (id) => S.route === id || (id === "servers" && S.route === "scout");
+  function serverTabs() {
+    const run = S.scout.data && S.scout.data.running;
+    return html`<nav class="subtabs" aria-label="بخش‌های سرورها">${[["servers", "سرورها", I.server], ["scout", "راه‌یاب", I.radar]].map(([id, label, icon]) => html`<a href="#/${id}" class="${S.route === id ? "on" : ""}" ${S.route === id ? raw('aria-current="page"') : ""}>${icon(16)}<span>${label}</span>${id === "scout" && run ? html`<i class="dot busy"></i>` : ""}</a>`)}</nav>`;
+  }
+
   function draw() {
     const app = $("#app");
     document.documentElement.classList.toggle("locked", !!(S.menu && S.authed && S.ov));
@@ -648,14 +657,14 @@
   function viewShell() {
     const ov = S.ov;
     const counts = { tunnels: visible().length, servers: ov.peers.length, ports: ov.forwards.length };
-    const page = { dashboard: viewDashboard, tunnels: viewTunnels, servers: viewServers, ports: viewPorts, stats: viewStats, speed: viewSpeed, neoexit: viewNeoExit, commands: viewCommands, settings: viewSettings }[S.route] || viewDashboard;
+    const page = { dashboard: viewDashboard, tunnels: viewTunnels, servers: viewServers, ports: viewPorts, stats: viewStats, speed: viewSpeed, scout: viewScout, neoexit: viewNeoExit, commands: viewCommands, settings: viewSettings }[S.route] || viewDashboard;
     const [title, sub, tools] = pageHead();
     const liveCls = !S.live ? "off" : S.paused ? "paused" : "";
     return html`<div class="frame">
       <header class="topbar">
         <button class="iconbtn burger" data-act="menu" aria-label="منو" aria-haspopup="dialog" aria-expanded="${S.menu ? "true" : "false"}" aria-controls="nav-sheet">${I.menu(19)}</button>
         <a class="brand" href="#/dashboard" title="NeoTunnel ${ov.node.version}"><img src="assets/logo.png" alt=""><b>NeoTunnel</b><small class="ltr">${ov.node.version}</small></a>
-        <nav class="tabs" aria-label="صفحه‌ها">${NAV.map(([id, label, icon]) => html`<a href="#/${id}" class="${S.route === id ? "on" : ""}" ${S.route === id ? raw('aria-current="page"') : ""}>${icon(18)}<span>${label}</span>${counts[id] ? html`<span class="n">${counts[id]}</span>` : ""}</a>`)}</nav>
+        <nav class="tabs" aria-label="صفحه‌ها">${NAV.map(([id, label, icon]) => html`<a href="#/${id}" class="${navOn(id) ? "on" : ""}" ${navOn(id) ? raw('aria-current="page"') : ""}>${icon(18)}<span>${label}</span>${counts[id] ? html`<span class="n">${counts[id]}</span>` : ""}</a>`)}</nav>
         <div class="top-tools">
           ${updNew() ? html`<button class="btn sm upd-pill" data-act="update-ask" title="نسخه‌ی جدید NeoTunnel آمده؛ برای به‌روزرسانی بزنید">${I.upgrade(14)}<span class="ltr">${updNew()}</span></button>` : ""}
           <span class="live ${liveCls}" title="${S.live ? (S.paused ? "به‌روزرسانی زنده متوقف است" : "پنل هر ۳ ثانیه تازه می‌شود") : "ارتباط با سرور قطع است"}"><i></i><span>${!S.live ? "قطع ارتباط" : S.paused ? "متوقف" : "زنده"}</span></span>
@@ -673,6 +682,7 @@
         ${safeBanner()}
         ${adStrip()}
         ${ov.errors && ov.errors.length ? html`<div class="note bad" style="margin-bottom:14px"><b>${I.alert(16)} مشکل در اعمال تنظیمات</b>${ov.errors.map((e) => { const t = errText(e); return t !== e ? html`<div>${t}<div class="mono faint small">${e}</div></div>` : html`<div class="mono">${e}</div>`; })}</div>` : ""}
+        ${navOn("servers") ? serverTabs() : ""}
         ${page()}
       </main>
     </div>${S.drawer ? viewDrawer() : ""}${S.menu ? viewMenu(counts) : ""}`;
@@ -696,7 +706,7 @@
           <div><b>${nodeName()}</b><span class="ltr">${ov.node.address || "-"}</span></div>
           <span class="live ${liveCls}"><i></i><span>${!S.live ? "قطع ارتباط" : S.paused ? "متوقف" : "زنده"}</span></span>
         </div>
-        <nav class="sheet-nav" aria-label="صفحه‌ها">${NAV.map(([id, label, icon]) => html`<a href="#/${id}" class="${S.route === id ? "on" : ""}" ${S.route === id ? raw('aria-current="page"') : ""}>${icon(20)}<span>${label}</span>${counts[id] ? html`<span class="n">${counts[id]}</span>` : ""}</a>`)}</nav>
+        <nav class="sheet-nav" aria-label="صفحه‌ها">${NAV.map(([id, label, icon]) => html`<a href="#/${id}" class="${navOn(id) ? "on" : ""}" ${navOn(id) ? raw('aria-current="page"') : ""}>${icon(20)}<span>${label}</span>${counts[id] ? html`<span class="n">${counts[id]}</span>` : ""}</a>`)}</nav>
         <div class="sheet-foot">
           <button class="btn primary" data-act="wizard">${I.plus(16)} تانل جدید</button>
           ${updNew() ? html`<button class="btn" data-act="update-ask">${I.upgrade(16)} به‌روزرسانی به <span class="ltr">${updNew()}</span></button>` : ""}
@@ -830,6 +840,7 @@
       case "ports": return ["پورت‌ها", "پورت‌های این سرور و اینکه کاربر از کدام تانل به کجا می‌رسد", html`<button class="btn primary" data-act="add-forward">${I.plus(16)} فوروارد جدید</button>`];
       case "stats": return ["آمار", "ترافیک، پینگ، پردازنده و حافظه در بازه‌های مختلف. هر نقطه میانگین همان بازه است و خط نازک بالای آن، اوج آن.", ""];
       case "speed": return ["تست سرعت", "پینگ، جیتر، افت بسته و پهنای باند واقعی بین دو سرور", ""];
+      case "scout": return ["راه‌یاب", "کدام نوع ترافیک هنوز بین این سرور و سرور خارج رد می‌شود؛ با داده‌ی واقعی، نه پینگ", ""];
       case "neoexit": return ["NeoExit", "خروجی رایگان برای سرویس‌های هوش مصنوعی، روی این سرور و سرورهای مقصد", html`<button class="btn" data-act="nx-reload">${I.sync(16)} تازه کردن</button>`];
       case "commands": return ["دستورها", "معادل خط فرمان کارهای پنل، با نام‌ها و آدرس‌های همین سرور", ""];
       case "settings": return ["تنظیمات", "سرور، دسترسی پنل، پیش‌فرض تانل‌ها، شبکه و نگهداری", ""];
@@ -3097,6 +3108,7 @@
           : outdated || up || p.smart ? html`<div class="peer-main">${outdated || up ? html`<button class="btn primary" data-act="upgrade" data-name="${p.name}" ${up ? "disabled" : ""}>${I.upgrade(16)} ${up ? "در حال ارتقا…" : html`ارتقا به <span class="ltr">${ov.node.version}</span>`}</button>` : ""}
             ${p.smart ? html`<button class="btn ${outdated || up ? "" : "primary"}" data-act="smart-new" data-peer="${p.name}" title="تست همه‌ی پروتکل‌ها و ساخت بهترین با رزرو آماده">${I.bolt(16)} تانل هوشمند</button>` : ""}</div>` : ""}
         <div class="peer-acts">${p.paired ? html`<button data-act="bench" data-name="${p.name}" title="مقایسه‌ی سرعت انواع تانل">${I.gauge(18)}مقایسه</button>
+          <button data-act="scout-peer" data-name="${p.name}" title="کدام نوع ترافیک هنوز به این سرور می‌رسد">${I.radar(18)}راه‌یاب</button>
           <button data-act="sync" data-name="${p.name}">${I.sync(18)}همگام‌سازی</button>
           <button data-act="setup" data-name="${p.name}">${I.term(18)}دستور اتصال</button>` : ""}
           <button class="danger" data-act="del-server" data-name="${p.name}">${I.trash(18)}حذف</button></div>
@@ -4938,7 +4950,7 @@
   // data-bind paths: "wiz.port", "form.ports", "tset.<name>.mtu", "fwdEdit.<k>.mode", "defs.padding".
   function setPath(path, value) {
     const parts = path.split(".");
-    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, nx: S.nx, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid, pe: S.pe, restore: S.restore };
+    const roots = { wiz: S.wiz, form: S.form, speed: S.speed, scout: S.scout, tset: S.tset, fwdEdit: S.fwdEdit, defs: S.defs, fwdEditor: S.fwdEditor, nx: S.nx, fe: S.fe, ce: S.ce, gd: S.gd, td: S.td, fm: S.fm, apid: S.apid, pe: S.pe, restore: S.restore };
     let obj = roots[parts[0]];
     if (!obj) return;
     if (parts[0] === "fwdEdit") { obj = obj[parts.slice(1, -1).join(".")]; if (!obj) return; obj[parts[parts.length - 1]] = value; return; }
@@ -5686,8 +5698,144 @@
     S.open = null; if (S.modal && S.modal.tunnel) S.modal = null;
     if (S.route === "settings") S.system = null;
     if (S.route === "neoexit") nxLoad();
+    if (S.route === "scout") scoutLoad();
     draw(); window.scrollTo(0, 0);
     if (S.menu) closeMenu();
+  });
+
+  // ---------- scout: the connectivity tester («راه‌یاب») ----------
+  // For a server that has turned "Iran access": it sends another server real
+  // traffic in every shape and shows which gets through, each way, judged by
+  // bytes and never by ping. The target is a server added here or any IP;
+  // when no agent answers there, one command installs and starts the other
+  // side, and the test goes on by itself.
+  const SCAT = [["TCP", "اتصال معمولی، وب و TLS"], ["UDP", "شکل‌های آشنای UDP"], ["IP خام", "پروتکل‌های تانل و ICMP"]];
+  const scPeer = (t) => S.ov.peers.find((p) => p.name === t || p.address === t);
+  const scName = (t) => { const p = scPeer(t); return p ? plabel(p) : t; };
+  const scBy = () => S.scout.by || (S.ov.peers.length ? "peer" : "ip");
+  const scIPok = (v) => /^(\d{1,3}\.){3}\d{1,3}$/.test(v) ? v.split(".").every((n) => +n < 256) : /^[0-9a-f:]+$/i.test(v) && v.split(":").length > 2;
+
+  function viewScout() {
+    const d = S.scout.data || {};
+    return html`<div class="stack scout">
+      ${d.running ? scoutLive(d) : scoutForm(d)}
+      ${d.error && !d.running ? html`<div class="note bad">${I.alert(16)} ${scoutErr(d.error)}</div>` : ""}
+      ${d.result && !d.running ? scoutResults(d) : ""}
+    </div>`;
+  }
+
+  function scoutErr(e) {
+    if (/in time, or nothing gets back/.test(e)) return "سرور مقابل در این مدت جواب نداد. یا دستور روی آن اجرا نشده، یا هیچ جوابی از آن به این سرور برنمی‌گردد.";
+    if (/no public address/.test(e)) return "آدرس عمومی این سرور مشخص نیست؛ آن را در تنظیمات وارد کنید.";
+    if (/neither a server|not another server/.test(e)) return "این IP درست نیست.";
+    return errText(e);
+  }
+
+  function scoutForm(d) {
+    const sc = S.scout, ps = S.ov.peers, by = scBy();
+    if (!ps.some((p) => p.name === sc.peer)) sc.peer = ps.length ? ps[0].name : "";
+    const seg = (key, cur, vals) => html`<div class="seg" role="radiogroup">${vals.map(([v, l]) => html`<button type="button" role="radio" aria-checked="${cur === v}" class="${cur === v ? "on" : ""}" data-act="scout-opt" data-key="${key}" data-value="${v}">${l}</button>`)}</div>`;
+    return html`<section class="panel" data-key="sc-form"><header><h2>مسیر به کدام سرور تست شود؟</h2>${d.neoscout ? html`<span class="aside"><span class="tag ok" title="نسخه‌ی مستقل راه‌یاب روی همین سرور نصب است؛ آخرین نتیجه‌ی آن هم اینجا می‌آید">neoscout <span class="ltr">${d.neoscout}</span> نصب است</span></span>` : ""}</header><div class="in stack">
+      ${ps.length ? seg("by", by, [["peer", "سرورهای من"], ["ip", "IP دیگر"]]) : ""}
+      ${by === "peer" ? html`<div class="sc-pick" role="radiogroup" aria-label="سرور مقابل">${ps.map((p) => html`<button type="button" role="radio" aria-checked="${sc.peer === p.name}" class="${sc.peer === p.name ? "on" : ""}" data-act="scout-opt" data-key="peer" data-value="${p.name}"><span class="pname">${flag(p.country)}<b>${plabel(p)}</b></span><span class="ltr faint">${p.address}</span></button>`)}</div>`
+        : html`<div class="field"><label for="sc-ip">IP سرور خارج</label><input id="sc-ip" class="input ltr" data-bind="scout.ip" value="${sc.ip}" placeholder="203.0.113.10" inputmode="text" autocomplete="off" spellcheck="false"><span class="help">لازم نیست این سرور در پنل اضافه شده باشد.</span></div>`}
+      <div class="sc-go">
+        <div class="field"><span class="lbl">زمان هر روش</span>${seg("per", sc.per, [[1000, "۱ ثانیه"], [2000, "۲ ثانیه"], [5000, "۵ ثانیه"]])}</div>
+        <button class="btn primary" data-act="scout-run">${I.play(15)} شروع تست</button>
+      </div>
+    </div></section>`;
+  }
+
+  // The run as three steps; the middle one is where the operator may have to
+  // paste the command.
+  function scoutLive(d) {
+    const manual = !!d.command, waiting = d.phase === "waiting", testing = d.phase === "testing";
+    const step = (n, st, t, body) => html`<li class="${st}"><i>${st === "done" ? I.check(14) : n}</i><div><b>${t}</b>${body}</div></li>`;
+    return html`<section class="panel" data-key="sc-live"><header><h2>تست مسیر به <span dir="auto">${scName(d.target)}</span></h2><span class="aside"><button class="btn sm" data-act="scout-stop">${I.x(14)} لغو</button></span></header><div class="in">
+      <ol class="sc-steps">
+        ${step("۱", testing ? "done" : "now", manual ? "این دستور را روی سرور خارج اجرا کنید" : testing ? "سرور خارج آماده است" : "آماده کردن سرور خارج", manual && waiting ? html`
+          <div class="help">راه‌یاب را روی آن سرور نصب و همان‌جا اجرا می‌کند. فقط به این سرور جواب می‌دهد و بعد از تست خودش بسته می‌شود.</div>
+          <div class="code">${d.command}<button class="btn sm ghost icon" data-act="copy" data-text="${d.command}" aria-label="کپی دستور">${I.copy(15)}</button></div>
+          <div class="sc-wait"><span class="state"><i class="dot busy"></i>منتظر جواب سرور خارج؛ تست خودکار شروع می‌شود</span><button class="btn sm" data-act="scout-go">اجرا کردم، همین حالا شروع کن</button></div>`
+          : !testing ? html`<div class="help">در حال صحبت با NeoTunnel روی آن سرور…</div>` : "")}
+        ${step("۲", testing ? "now" : "", "فرستادن ترافیک واقعی به ۱۸ شکل", testing ? html`<div class="help">چند ثانیه طول می‌کشد.</div><div class="sc-bar"><i></i></div>` : "")}
+        ${step("۳", "", "نتیجه", "")}
+      </ol></div></section>`;
+  }
+
+  const scState = (m) => m.skipped ? ["", "پورت مشغول", "روی سرور خارج برنامه‌ی دیگری این پورت را دارد؛ این روش تست نشد"]
+    : m.grade >= 3 ? ["ok", "رد می‌شود", "رفت و برگشت تا آخر تست برقرار بود"]
+    : m.grade === 2 ? ["warn", "وسط کار قطع شد", "اول رد شد، بعد بسته شد"]
+    : m.grade === 1 ? ["warn", m.up ? "فقط رفت" : "فقط برگشت", m.up ? "به سرور خارج رسید ولی جوابش برنگشت" : "جواب رسید ولی رفت تأیید نشد"]
+    : ["bad", "بسته است", m.err && !/timeout|refused|reset|unreachable/i.test(m.err) ? m.err : "هیچ بسته‌ای رد نشد"];
+
+  function scoutResults(d) {
+    const r = d.result, ms = r.methods || [], best = ms.find((m) => m.name === r.best), top = Math.max(1, ...ms.map((m) => m.mbps || 0));
+    const pass = ms.filter((m) => m.grade >= 3 && !m.skipped).length, tested = ms.filter((m) => !m.skipped).length;
+    const target = r.peer || r.peer_ip, port = (m) => m.port ? html`<span class="ltr faint">${m.cat === 1 ? "udp" : "tcp"}/${m.port}</span>` : "";
+    const count = (ok, n) => ok ? html`<span class="sc-n">${n.toLocaleString("en-US")}</span>` : html`<span class="faint">—</span>`;
+    return html`<section class="panel sc-res" data-key="sc-res">
+      <div class="sc-sum ${best ? "ok" : "bad"}">
+        <div class="sc-score"><b class="ltr">${pass}<small>/${tested}</small></b><span>روش رد می‌شود</span></div>
+        <div class="sc-verdict"><b>${best ? html`بهترین راه: ${best.title}` : pass ? "راهی که تانل رویش ساخته شود پیدا نشد" : "هیچ راهی باز نیست"}</b>
+          <span><span dir="auto">${scName(target)}</span>${r.peer ? html` <span class="ltr">${r.peer_ip}</span>` : ""} · ${ago(Date.parse(r.started) / 1000)} · ${r.took_s.toFixed(0)} ثانیه${d.source === "neoscout" ? " · با neoscout" : ""}</span></div>
+        ${best ? scoutBuildBtn(r, best, true) : ""}
+      </div>
+      ${r.tallied ? "" : html`<div class="note warn">${I.alert(16)} شمارش سرور خارج خوانده نشد. روشی که رفتش رسیده ولی جوابش برنگشته، اینجا «بسته» دیده می‌شود؛ ترمینال سرور خارج مقدار رسیده را نشان می‌دهد.</div>`}
+      <table class="t sc-tbl"><thead><tr><th>روش</th><th>وضعیت</th><th class="num">رفت ↑</th><th class="num">برگشت ↓</th><th>سرعت</th><th></th></tr></thead>
+        ${SCAT.map(([t, sub], c) => { const g = ms.filter((m) => m.cat === c); return g.length ? html`<tbody><tr class="sc-cat"><th colspan="6"><b>${t}</b><span>${sub}</span></th></tr>
+          ${g.map((m) => { const [cls, label, tip] = scState(m); return html`<tr class="${m === best ? "best" : ""} ${m.skipped || m.grade === 0 ? "off" : ""}">
+            <td class="m"><b>${m.title}</b>${port(m)}</td>
+            <td class="s"><span class="tag ${cls}" title="${tip}">${label}</span></td>
+            <td class="num u" data-l="رفت">${count(m.up, m.up_count)}</td><td class="num w" data-l="برگشت">${count(m.down, m.down_count)}</td>
+            <td class="v">${m.mbps ? html`<span class="ltr">${fmtRate(m.mbps * 1e6)}</span><i class="sc-sp"><i style="width:${Math.max(3, Math.round(m.mbps / top * 100))}%"></i></i>` : ""}</td>
+            <td class="b">${m.grade >= 3 && m !== best ? scoutBuildBtn(r, m, false) : ""}</td></tr>`; })}</tbody>` : ""; })}
+      </table>
+      <div class="sc-foot help">رفت و برگشت، تعداد بسته‌هایی است که واقعاً رسیده‌اند. سرعت‌ها تقریبی‌اند، چون همه‌ی روش‌ها هم‌زمان تست می‌شوند.</div>
+    </section>`;
+  }
+
+  function scoutBuildBtn(r, m, primary) {
+    const b = m.build || {};
+    if (!b.mode) return "";
+    return html`<button class="btn ${primary ? "primary" : "sm ghost"}" data-act="scout-build" data-peer="${r.peer || ""}" data-ip="${r.peer_ip}" data-mode="${b.mode}" data-carrier="${b.carrier || ""}" data-sni="${b.sni || ""}">${I.plus(14)} ساخت تانل</button>`;
+  }
+
+  async function scoutLoad() {
+    try {
+      S.scout.data = await api("GET", "scout");
+      if (navOn("servers") && !S.modal && !S.edit) draw();
+      if (S.scout.data.running) scoutPoll();
+    } catch { /* the next visit asks again */ }
+  }
+  function scoutPoll() {
+    clearTimeout(S.scout.poll);
+    S.scout.poll = setTimeout(async () => {
+      const was = JSON.stringify(S.scout.data);
+      try { S.scout.data = await api("GET", "scout"); } catch { /* retry */ }
+      const d = S.scout.data;
+      if (navOn("servers") && !S.modal && !S.edit && JSON.stringify(d) !== was) draw();
+      if (d.running) scoutPoll();
+      else if (d.result) toast("تست مسیر تمام شد", "ok");
+    }, 1000);
+  }
+
+  Object.assign(actions, {
+    "scout-opt"(el) { const k = el.dataset.key, v = el.dataset.value; S.scout[k] = k === "per" ? +v : v; draw(); },
+    "scout-peer"(el) { S.scout.by = "peer"; S.scout.peer = el.dataset.name; location.hash = "#/scout"; },
+    async "scout-run"() {
+      const sc = S.scout, target = scBy() === "peer" ? sc.peer : sc.ip.trim();
+      if (!target || (scBy() === "ip" && !scIPok(target))) { toast("IP سرور خارج را درست وارد کنید", "bad"); const i = $("#sc-ip"); if (i) i.focus(); return; }
+      try { sc.data = await api("POST", "scout", { target, per_ms: sc.per }); draw(); scoutPoll(); } catch (e) { toast(e.message, "bad"); }
+    },
+    async "scout-go"() { try { S.scout.data = await api("POST", "scout/go"); draw(); scoutPoll(); } catch (e) { toast(e.message, "bad"); } },
+    async "scout-stop"() { try { await api("POST", "scout/stop"); } catch (e) { toast(e.message, "bad"); } scoutPoll(); },
+    "scout-build"(el) {
+      const b = el.dataset, p = scPeer(b.peer) || scPeer(b.ip), extra = { mode: b.mode };
+      if (b.carrier) extra.carrier = b.carrier;
+      if (b.sni) extra.sni = b.sni;
+      openWizard(p ? { peer: p.name, ...extra } : { dest: "new", newIP: b.ip, ...extra });
+    },
   });
 
   // ---------- boot ----------
@@ -5697,6 +5845,7 @@
       await refreshTraffic();
       try { const jobs = await api("GET", "jobs"); if (jobs.length) { S.job = jobs[0]; pollJob(); } } catch { /* none */ }
       draw();
+      if (S.route === "scout") scoutLoad();
     }
     setInterval(() => { if (S.authed && !document.hidden && !S.paused) refresh(); }, 3000);
     let resized = 0;

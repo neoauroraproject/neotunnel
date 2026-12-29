@@ -70,6 +70,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/neoexit/cache/{version}/{name}", s.fromMaster(s.neoexitPut))
 	mux.HandleFunc("POST /v1/neoexit/install", s.fromMaster(s.neoexitInstall))
 	mux.HandleFunc("POST /v1/neoexit/uninstall", s.fromMaster(s.neoexitUninstall))
+	mux.HandleFunc("POST /v1/scout/start", s.fromMaster(s.scoutStart))
+	mux.HandleFunc("GET /v1/scout/report", s.fromMaster(s.scoutReport))
+	mux.HandleFunc("POST /v1/scout/stop", s.fromMaster(s.scoutStop))
 	return mux
 }
 

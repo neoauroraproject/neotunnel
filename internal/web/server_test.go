@@ -16,6 +16,7 @@ import (
 	"neotunnel/internal/metrics"
 	"neotunnel/internal/neoexit"
 	"neotunnel/internal/safe"
+	"neotunnel/internal/scout"
 	"neotunnel/internal/traffic"
 	"neotunnel/internal/web"
 )
@@ -69,6 +70,10 @@ func (stub) PortClients(string) (clients.Report, error)                 { return
 func (stub) MTR(context.Context, string, int) (manage.MTRReport, error) {
 	return manage.MTRReport{}, nil
 }
+func (stub) Scout(context.Context, string, scout.RunOptions, manage.ScoutHooks) (scout.RunResult, error) {
+	return scout.RunResult{}, nil
+}
+func (stub) Neoscout() *manage.Neoscout { return nil }
 
 func (stub) Check(context.Context, manage.TunnelRequest, bool, *web.SpeedOptions) ([]bench.Result, error) {
 	return nil, nil

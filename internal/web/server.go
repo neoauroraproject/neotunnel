@@ -42,6 +42,8 @@ type Server struct {
 	checking sync.Mutex // one quick check at a time
 	up       updater    // this server's own updates (update.go)
 	tok      tokens     // API tokens (tokens.go)
+
+	scoutState *scoutJob // the connectivity tester's run (scout.go)
 }
 
 type failure struct {

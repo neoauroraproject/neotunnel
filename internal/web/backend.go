@@ -13,6 +13,7 @@ import (
 	"neotunnel/internal/manage"
 	"neotunnel/internal/metrics"
 	"neotunnel/internal/safe"
+	"neotunnel/internal/scout"
 	"neotunnel/internal/smart"
 	"neotunnel/internal/traffic"
 )
@@ -91,6 +92,12 @@ type Backend interface {
 	Check(ctx context.Context, req manage.TunnelRequest, all bool, speed *SpeedOptions) ([]bench.Result, error)
 	// MTR traces the path under a tunnel from both of its servers.
 	MTR(ctx context.Context, name string, rounds int) (manage.MTRReport, error)
+	// Scout tests which shapes of traffic reach a server (a peer's name or
+	// an IP), each way. When no agent there can answer, the hooks get the
+	// command to run on it, and the run waits for it.
+	Scout(ctx context.Context, target string, opts scout.RunOptions, h manage.ScoutHooks) (scout.RunResult, error)
+	// Neoscout is the standalone tester installed on this server, or nil.
+	Neoscout() *manage.Neoscout
 	// ProbeMTU measures the path MTU under a tunnel and remembers it.
 	ProbeMTU(ctx context.Context, name string) (MTUReport, error)
 	Traffic() map[string]traffic.Summary
