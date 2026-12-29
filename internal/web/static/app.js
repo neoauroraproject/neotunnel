@@ -5709,7 +5709,7 @@
   // bytes and never by ping. The target is a server added here or any IP;
   // when no agent answers there, one command installs and starts the other
   // side, and the test goes on by itself.
-  const SCAT = [["TCP", "اتصال معمولی، وب و TLS"], ["UDP", "شکل‌های آشنای UDP"], ["IP خام", "پروتکل‌های تانل و ICMP"]];
+  const SCAT = [["TCP", "نویز، وب، SSH و TLS"], ["UDP", "نویز، شکل‌های آشنا و تانل‌های UDP"], ["IP خام", "تانل‌های کرنل، نویز و FakeTCP"]];
   const scPeer = (t) => S.ov.peers.find((p) => p.name === t || p.address === t);
   const scName = (t) => { const p = scPeer(t); return p ? plabel(p) : t; };
   const scBy = () => S.scout.by || (S.ov.peers.length ? "peer" : "ip");
@@ -5727,6 +5727,7 @@
   function scoutErr(e) {
     if (/in time, or nothing gets back/.test(e)) return "سرور مقابل در این مدت جواب نداد. یا دستور روی آن اجرا نشده، یا هیچ جوابی از آن به این سرور برنمی‌گردد.";
     if (/no public address/.test(e)) return "آدرس عمومی این سرور مشخص نیست؛ آن را در تنظیمات وارد کنید.";
+    if (/another version/.test(e)) return "نسخه‌ی NeoTunnel دو سرور یکی نیست؛ هر دو را به‌روز کنید و دوباره تست بزنید.";
     if (/neither a server|not another server/.test(e)) return "این IP درست نیست.";
     return errText(e);
   }
@@ -5758,21 +5759,24 @@
           <div class="code">${d.command}<button class="btn sm ghost icon" data-act="copy" data-text="${d.command}" aria-label="کپی دستور">${I.copy(15)}</button></div>
           <div class="sc-wait"><span class="state"><i class="dot busy"></i>منتظر جواب سرور خارج؛ تست خودکار شروع می‌شود</span><button class="btn sm" data-act="scout-go">اجرا کردم، همین حالا شروع کن</button></div>`
           : !testing ? html`<div class="help">در حال صحبت با NeoTunnel روی آن سرور…</div>` : "")}
-        ${step("۲", testing ? "now" : "", "فرستادن ترافیک واقعی به ۱۸ شکل", testing ? html`<div class="help">چند ثانیه طول می‌کشد.</div><div class="sc-bar"><i></i></div>` : "")}
+        ${step("۲", testing ? "now" : "", "فرستادن ترافیک واقعی به همه‌ی شکل‌ها", testing ? html`<div class="help">اول UDP و IP خام، بعد TCP؛ چند ثانیه طول می‌کشد.</div><div class="sc-bar"><i></i></div>` : "")}
         ${step("۳", "", "نتیجه", "")}
       </ol></div></section>`;
   }
 
-  const scState = (m) => m.skipped ? ["", "پورت مشغول", "روی سرور خارج برنامه‌ی دیگری این پورت را دارد؛ این روش تست نشد"]
+  const scState = (m) => m.skipped ? ["", "پورت مشغول", "روی سرور خارج برنامه‌ی دیگری این پورت را دارد و تست به پورت جایگزین هم نرسید"]
+    : m.grade >= 3 && m.lossy ? ["warn", "با افت", "تا آخر برقرار بود، ولی بیش از یک‌پنجم بسته‌ها در راه گم شد"]
     : m.grade >= 3 ? ["ok", "رد می‌شود", "رفت و برگشت تا آخر تست برقرار بود"]
     : m.grade === 2 ? ["warn", "وسط کار قطع شد", "اول رد شد، بعد بسته شد"]
     : m.grade === 1 ? ["warn", m.up ? "فقط رفت" : "فقط برگشت", m.up ? "به سرور خارج رسید ولی جوابش برنگشت" : "جواب رسید ولی رفت تأیید نشد"]
     : ["bad", "بسته است", m.err && !/timeout|refused|reset|unreachable/i.test(m.err) ? m.err : "هیچ بسته‌ای رد نشد"];
 
+  const scGot = (m) => Math.min(100, Math.floor(m.down_count * 100 / m.sent));
+
   function scoutResults(d) {
     const r = d.result, ms = r.methods || [], best = ms.find((m) => m.name === r.best), top = Math.max(1, ...ms.map((m) => m.mbps || 0));
     const pass = ms.filter((m) => m.grade >= 3 && !m.skipped).length, tested = ms.filter((m) => !m.skipped).length;
-    const target = r.peer || r.peer_ip, port = (m) => m.port ? html`<span class="ltr faint">${m.cat === 1 ? "udp" : "tcp"}/${m.port}</span>` : "";
+    const target = r.peer || r.peer_ip, port = (m) => m.port ? html`<span class="ltr faint">${m.cat === 1 ? "udp" : "tcp"}/${m.alt || m.port}</span>${m.taken ? html`<span class="sc-alt" title="${m.alt ? `پورت ${m.port} روی سرور خارج دست برنامه‌ی دیگری است؛ این روش روی پورت ${m.alt} تست شد` : "روی سرور خارج برنامه‌ی دیگری این پورت را دارد؛ خود مسیر تست شد، ولی تانل باید پورت دیگری بگیرد"}">${m.alt ? "پورت جایگزین" : "پورت در استفاده"}</span>` : ""}` : "";
     const count = (ok, n) => ok ? html`<span class="sc-n">${n.toLocaleString("en-US")}</span>` : html`<span class="faint">—</span>`;
     return html`<section class="panel sc-res" data-key="sc-res">
       <div class="sc-sum ${best ? "ok" : "bad"}">
@@ -5782,23 +5786,23 @@
         ${best ? scoutBuildBtn(r, best, true) : ""}
       </div>
       ${r.tallied ? "" : html`<div class="note warn">${I.alert(16)} شمارش سرور خارج خوانده نشد. روشی که رفتش رسیده ولی جوابش برنگشته، اینجا «بسته» دیده می‌شود؛ ترمینال سرور خارج مقدار رسیده را نشان می‌دهد.</div>`}
-      <table class="t sc-tbl"><thead><tr><th>روش</th><th>وضعیت</th><th class="num">رفت ↑</th><th class="num">برگشت ↓</th><th>سرعت</th><th></th></tr></thead>
+      <table class="t sc-tbl"><thead><tr><th>روش</th><th>وضعیت</th><th class="num">رفت ↑</th><th class="num">برگشت ↓</th><th>سرعت / رسیده</th><th></th></tr></thead>
         ${SCAT.map(([t, sub], c) => { const g = ms.filter((m) => m.cat === c); return g.length ? html`<tbody><tr class="sc-cat"><th colspan="6"><b>${t}</b><span>${sub}</span></th></tr>
           ${g.map((m) => { const [cls, label, tip] = scState(m); return html`<tr class="${m === best ? "best" : ""} ${m.skipped || m.grade === 0 ? "off" : ""}">
             <td class="m"><b>${m.title}</b>${port(m)}</td>
             <td class="s"><span class="tag ${cls}" title="${tip}">${label}</span></td>
             <td class="num u" data-l="رفت">${count(m.up, m.up_count)}</td><td class="num w" data-l="برگشت">${count(m.down, m.down_count)}</td>
-            <td class="v">${m.mbps ? html`<span class="ltr">${fmtRate(m.mbps * 1e6)}</span><i class="sc-sp"><i style="width:${Math.max(3, Math.round(m.mbps / top * 100))}%"></i></i>` : ""}</td>
+            <td class="v">${m.mbps ? html`<span class="ltr">${fmtRate(m.mbps * 1e6)}</span><i class="sc-sp"><i style="width:${Math.max(3, Math.round(m.mbps / top * 100))}%"></i></i>` : m.cat && m.down && m.sent ? html`<span class="ltr">${scGot(m)}%</span><i class="sc-sp ${m.lossy ? "low" : ""}"><i style="width:${scGot(m)}%"></i></i>` : ""}</td>
             <td class="b">${m.grade >= 3 && m !== best ? scoutBuildBtn(r, m, false) : ""}</td></tr>`; })}</tbody>` : ""; })}
       </table>
-      <div class="sc-foot help">رفت و برگشت، تعداد بسته‌هایی است که واقعاً رسیده‌اند. سرعت‌ها تقریبی‌اند، چون همه‌ی روش‌ها هم‌زمان تست می‌شوند.</div>
+      <div class="sc-foot help">رفت و برگشت، تعداد بسته‌هایی است که واقعاً رسیده‌اند. سرعت فقط برای TCP و تقریبی است، چون روش‌ها هم‌زمان تست می‌شوند؛ برای بقیه، درصدی است که رفته و برگشته. روش بدون دکمه‌ی «ساخت تانل» فقط برای شناخت مسیر است.</div>
     </section>`;
   }
 
   function scoutBuildBtn(r, m, primary) {
     const b = m.build || {};
     if (!b.mode) return "";
-    return html`<button class="btn ${primary ? "primary" : "sm ghost"}" data-act="scout-build" data-peer="${r.peer || ""}" data-ip="${r.peer_ip}" data-mode="${b.mode}" data-carrier="${b.carrier || ""}" data-sni="${b.sni || ""}">${I.plus(14)} ساخت تانل</button>`;
+    return html`<button class="btn ${primary ? "primary" : "sm ghost"}" data-act="scout-build" data-peer="${r.peer || ""}" data-ip="${r.peer_ip}" data-mode="${b.mode}" data-carrier="${b.carrier || ""}" data-sni="${b.sni || ""}" data-port="${b.port || ""}" data-protect="${b.protect || ""}">${I.plus(14)} ساخت تانل</button>`;
   }
 
   async function scoutLoad() {
@@ -5834,6 +5838,8 @@
       const b = el.dataset, p = scPeer(b.peer) || scPeer(b.ip), extra = { mode: b.mode };
       if (b.carrier) extra.carrier = b.carrier;
       if (b.sni) extra.sni = b.sni;
+      if (b.port) extra.port = b.port;
+      if (b.protect) extra.protect = b.protect;
       openWizard(p ? { peer: p.name, ...extra } : { dest: "new", newIP: b.ip, ...extra });
     },
   });

@@ -18,128 +18,119 @@ const (
 )
 
 // Build is the NeoTunnel tunnel a winning method maps to: the wizard mode
-// (see manage.modes), the carrier for NeoObfs modes, and a TLS name where
-// the method leaned on one. An empty Mode means scout can test the shape
+// (see manage.modes), the carrier for NeoObfs modes, the TLS name where the
+// method leaned on one, and the port that was tested. An empty Mode means scout can test the shape
 // but no tunnel carries traffic that way yet.
 type Build struct {
 	Mode    string `json:"mode,omitempty"`
 	Carrier string `json:"carrier,omitempty"`
 	SNI     string `json:"sni,omitempty"`
 	Port    int    `json:"port,omitempty"`
-	Note    string `json:"note,omitempty"`
+	// Protect is the wizard's protection ("ipsec"), where the tunnel only
+	// looks like what was tested when it is encrypted.
+	Protect string `json:"protect,omitempty"`
 }
 
-// Method describes one test. The shaping funcs are nil for raw methods,
-// which build whole packets in the raw sender (see raw_linux.go).
+// Method describes one test.
 type Method struct {
 	ID    byte
 	Name  string // stable id, in results and the "only" filter
 	Title string // Persian, for the panel
 	Label string // English, for terminals
 	Cat   Cat
-	// Port is the TCP or UDP port, or 0 to let the run pick a free one.
-	// For raw methods it is the IP protocol number.
+	// Port is the TCP or UDP port (0 for raw methods).
 	Port int
 	// Proto is the raw IP protocol number (CatRaw only).
 	Proto int
 	Build Build
 
-	// tcpPrelude is sent once at the start of a TCP stream, before any
-	// frame, to shape how the connection opens. Split marks where to cut
-	// it into two writes (0 = one write); a filter that reassembles sees
-	// the same bytes, a shallow one may not.
-	tcpPrelude func() []byte
-	tcpSplit   int
-
-	// udpPrefix sits before the frame in every datagram of a UDP method,
-	// to shape it (a DNS header, an NTP header…); the responder skips it.
-	udpPrefix func(seq uint32) []byte
+	// A TCP method's opening bytes, in the pieces they are sent in, and
+	// how it frames what follows.
+	hello  func() [][]byte
+	stream streamKind
+	// tiny sends the start of the stream in pieces of a few bytes, so no
+	// single packet has enough to judge it by. junk is how many meaningless
+	// datagrams go before a UDP method's first; more are mixed in later.
+	tiny bool
+	junk int
+	// A UDP or raw method's packets.
+	pkt shape
 }
 
-// Method ids. Stable: they travel on the wire and in saved results.
+// The server names the TLS methods show: a big foreign host that filters
+// tend to let through, and a domestic one.
 const (
-	mTCPPlain byte = iota + 1
-	mTCPHTTP
-	mTCPTLSBare
-	mTCPTLSName
-	mTCPTLSSplit
-	mTCPSSH
-	mUDPPlain
-	mUDPDNS
-	mUDPNTP
-	mUDPQUIC
-	mUDPWireGuard
-	mUDPSTUN
-	mICMPEcho
-	mRawIPIP
-	mRaw6in4
-	mRawGRE
-	mRawESP
-	mRawFakeTCP
+	NameWorld = "www.google.com"
+	NameIran  = "www.aparat.com"
 )
 
-// AllowedNames are TLS server names a filter is likely to pass even when
-// it blocks the rest: the big hosts on the whitelists seen during the
-// shutdowns. One per TLS-name method variant; the first is the default.
-var AllowedNames = []string{"www.google.com", "www.microsoft.com", "aparat.com"}
-
-// Catalog is every method, in the order the panel shows them.
+// Catalog is every method, in the order the panel shows them. The ids
+// travel on the wire: a change to them needs a new Version.
 var Catalog = buildCatalog()
 
 func buildCatalog() []Method {
+	tcp := func(port int, name, label, title string, k streamKind, hello func() [][]byte, b Build) Method {
+		b.Port = port
+		return Method{Name: name, Label: label, Title: title, Cat: CatTCP, Port: port, stream: k, hello: hello, Build: b}
+	}
+	udp := func(port int, name, label, title string, s shape, b Build) Method {
+		b.Port = port
+		return Method{Name: name, Label: label, Title: title, Cat: CatUDP, Port: port, pkt: s, Build: b}
+	}
+	raw := func(proto int, name, label, title string, s shape, b Build) Method {
+		return Method{Name: name, Label: label, Title: title, Cat: CatRaw, Proto: proto, pkt: s, Build: b}
+	}
+	// Only a tunnel that looks the same on the wire is offered; the other
+	// methods tell what the path lets through.
+	tlsTo := func(sni string) Build { return Build{Mode: "tlsmux", SNI: sni} }
 	ms := []Method{
-		{ID: mTCPPlain, Name: "tcp-plain", Label: "TCP, random bytes", Title: "TCP ساده (بایت تصادفی)", Cat: CatTCP, Port: 443,
-			Build:      Build{Mode: "tcpmux", Note: "اتصال TCP بدون شکل خاص"},
-			tcpPrelude: func() []byte { return randBytes(16) }},
-		{ID: mTCPHTTP, Name: "tcp-http", Label: "TCP, like a web request", Title: "TCP شبیه وب (HTTP)", Cat: CatTCP, Port: 80,
-			Build: Build{Mode: "tcpmux"},
-			tcpPrelude: func() []byte {
-				return []byte("GET / HTTP/1.1\r\nHost: " + AllowedNames[0] + "\r\nUser-Agent: Mozilla/5.0\r\n\r\n")
-			}},
-		{ID: mTCPTLSBare, Name: "tcp-tls", Label: "TLS without a name", Title: "TLS بدون SNI", Cat: CatTCP, Port: 443,
-			Build:      Build{Mode: "tlsmux", Note: "اتصال به IP بدون نام"},
-			tcpPrelude: func() []byte { return clientHello("") }},
-		{ID: mTCPTLSName, Name: "tcp-tls-sni", Label: "TLS with an allowed name", Title: "TLS با نام مجاز (SNI)", Cat: CatTCP, Port: 443,
-			Build:      Build{Mode: "tlsmux", SNI: AllowedNames[0], Note: "TLS + mux با نام مجاز"},
-			tcpPrelude: func() []byte { return clientHello(AllowedNames[0]) }},
-		{ID: mTCPTLSSplit, Name: "tcp-tls-split", Label: "TLS, allowed name, split", Title: "TLS با نام مجاز، بریده", Cat: CatTCP, Port: 443,
-			Build:      Build{Mode: "tlsmux", SNI: AllowedNames[0], Note: "ClientHello در دو تکه"},
-			tcpPrelude: func() []byte { return clientHello(AllowedNames[0]) }, tcpSplit: 1},
-		{ID: mTCPSSH, Name: "tcp-ssh", Label: "TCP, like SSH", Title: "TCP شبیه SSH", Cat: CatTCP, Port: 22,
-			Build:      Build{Mode: "tcpmux"},
-			tcpPrelude: func() []byte { return []byte("SSH-2.0-OpenSSH_9.6\r\n") }},
+		tcp(443, "tcp-plain", "TCP, noise", "TCP نویز (بایت تصادفی)", streamNoise, nil, Build{Mode: "tcpmux", Protect: "ipsec"}),
+		tcp(8443, "tcp-alt", "TCP, noise, another port", "TCP نویز، پورت دیگر", streamNoise, nil, Build{Mode: "tcpmux", Protect: "ipsec"}),
+		tcp(443, "tcp-tiny", "TCP, noise in tiny pieces", "TCP نویز، تکه‌تکه", streamNoise, nil, Build{}),
+		tcp(80, "tcp-http", "WebSocket over HTTP", "وب‌سوکت (HTTP)", streamWS, wsHello, Build{}),
+		tcp(22, "tcp-ssh", "TCP, like SSH", "TCP شبیه SSH", streamSSH, sshHello, Build{}),
+		tcp(443, "tcp-tls", "TLS without a name", "TLS بدون SNI", streamTLS, tlsHello(""), tlsTo("")),
+		tcp(443, "tcp-tls-sni", "TLS, foreign name", "TLS با نام خارجی (google)", streamTLS, tlsHello(NameWorld), tlsTo(NameWorld)),
+		tcp(443, "tcp-tls-ir", "TLS, Iranian name", "TLS با نام ایرانی (aparat)", streamTLS, tlsHello(NameIran), tlsTo(NameIran)),
+		tcp(8443, "tcp-tls-alt", "TLS, another port", "TLS، پورت دیگر", streamTLS, tlsHello(NameWorld), tlsTo(NameWorld)),
+		tcp(443, "tcp-tls-split", "TLS, hello in 2 packets", "TLS، نام بریده در دو بسته", streamTLS, tlsSplit(NameWorld), Build{}),
+		tcp(443, "tcp-tls-frag", "TLS, hello in 2 records", "TLS، نام بریده در دو رکورد", streamTLS, tlsFrag(NameWorld), Build{}),
 
-		{ID: mUDPPlain, Name: "udp-plain", Label: "UDP, random bytes", Title: "UDP ساده", Cat: CatUDP, Port: 443,
-			Build:     Build{Mode: "obfs", Note: "NeoObfs روی UDP"},
-			udpPrefix: func(uint32) []byte { return nil }},
-		{ID: mUDPDNS, Name: "udp-dns", Label: "UDP, like DNS", Title: "UDP شبیه DNS", Cat: CatUDP, Port: 53,
-			Build:     Build{Mode: "obfs", Carrier: "dns", Note: "NeoObfs با پوشش DNS"},
-			udpPrefix: dnsPrefix},
-		{ID: mUDPNTP, Name: "udp-ntp", Label: "UDP, like NTP", Title: "UDP شبیه NTP", Cat: CatUDP, Port: 123,
-			Build:     Build{Mode: "obfs"},
-			udpPrefix: func(uint32) []byte { return ntpPrefix() }},
-		{ID: mUDPQUIC, Name: "udp-quic", Label: "UDP, like QUIC", Title: "UDP شبیه QUIC", Cat: CatUDP, Port: 443,
-			Build:     Build{Mode: "obfs"},
-			udpPrefix: quicPrefix},
-		{ID: mUDPWireGuard, Name: "udp-wg", Label: "UDP, like WireGuard", Title: "UDP شبیه WireGuard", Cat: CatUDP, Port: 51820,
-			Build:     Build{Mode: "wireguard"},
-			udpPrefix: func(uint32) []byte { return wireGuardPrefix() }},
-		{ID: mUDPSTUN, Name: "udp-stun", Label: "UDP, like STUN", Title: "UDP شبیه STUN", Cat: CatUDP, Port: 3478,
-			Build:     Build{Mode: "obfs"},
-			udpPrefix: stunPrefix},
+		udp(443, "udp-plain", "UDP, noise", "UDP نویز (NeoObfs)", noise, Build{Mode: "obfs"}),
+		udp(20443, "udp-alt", "UDP, noise, high port", "UDP نویز، پورت بالا", noise, Build{Mode: "obfs"}),
+		udp(443, "udp-junk", "UDP, noise + decoys", "UDP نویز با بسته‌های گمراه‌کننده", noise, Build{}),
+		udp(53, "udp-dns", "UDP, like DNS", "UDP شبیه DNS", dnsShape, Build{Mode: "obfs", Carrier: "dns"}),
+		udp(443, "udp-quic", "UDP, like QUIC", "UDP شبیه QUIC", quicShape, Build{}),
+		udp(443, "udp-dtls", "UDP, like DTLS", "UDP شبیه DTLS", dtlsShape, Build{}),
+		udp(3478, "udp-stun", "UDP, like a video call", "UDP شبیه تماس تصویری (STUN)", stunShape, Build{}),
+		udp(123, "udp-ntp", "UDP, like NTP", "UDP شبیه NTP", ntpShape, Build{}),
+		udp(51820, "udp-wg", "WireGuard", "WireGuard", wgShape, Build{Mode: "wireguard"}),
+		udp(51820, "wg-junk", "WireGuard after noise", "WireGuard با نویز پیش از اتصال", wgShape, Build{}),
+		udp(4789, "vxlan", "VXLAN", "VXLAN", vxlanShape, Build{Mode: "vxlan"}),
+		udp(6081, "geneve", "GENEVE", "GENEVE", geneveShape, Build{Mode: "geneve"}),
+		udp(1701, "l2tp-udp", "L2TPv3 over UDP", "L2TPv3 روی UDP", l2tpUDPShape, Build{Mode: "l2tpv3"}),
 
-		{ID: mICMPEcho, Name: "icmp", Label: "ICMP with a real payload", Title: "ICMP (محموله‌ی واقعی، نه فقط پینگ)", Cat: CatRaw, Proto: 1,
-			Build: Build{Note: "فقط برای سنجش؛ تانلی با ICMP نداریم"}},
-		{ID: mRawIPIP, Name: "ipip", Label: "IP-in-IP (proto 4)", Title: "IP-in-IP (پروتکل ۴)", Cat: CatRaw, Proto: 4,
-			Build: Build{Mode: "ipip"}},
-		{ID: mRaw6in4, Name: "6in4", Label: "6in4 (proto 41)", Title: "6in4 (پروتکل ۴۱)", Cat: CatRaw, Proto: 41,
-			Build: Build{Mode: "sit"}},
-		{ID: mRawGRE, Name: "gre", Label: "GRE (proto 47)", Title: "GRE (پروتکل ۴۷)", Cat: CatRaw, Proto: 47,
-			Build: Build{Mode: "gre"}},
-		{ID: mRawESP, Name: "esp", Label: "ESP / IPsec (proto 50)", Title: "ESP/IPsec (پروتکل ۵۰)", Cat: CatRaw, Proto: 50,
-			Build: Build{Note: "لایه‌ی رمز IPsec روی تانل"}},
-		{ID: mRawFakeTCP, Name: "faketcp", Label: "FakeTCP (raw TCP)", Title: "FakeTCP (سگمنت TCP خام)", Cat: CatRaw, Proto: 6,
-			Build: Build{Mode: "obfs", Carrier: "faketcp", Note: "NeoObfs داخل سگمنت TCP"}},
+		raw(4, "ipip", "IPIP (proto 4)", "IPIP (پروتکل ۴)", ipipShape, Build{Mode: "ipip"}),
+		raw(4, "ipip-noise", "IPIP, noise inside", "IPIP با محتوای نویز", noise, Build{}),
+		raw(41, "6to4", "6to4 (proto 41)", "6to4 (پروتکل ۴۱)", sit4Shape, Build{Mode: "6to4"}),
+		raw(41, "sit", "SIT, IPv6 only", "SIT، فقط IPv6", sitShape, Build{Mode: "sit"}),
+		raw(47, "gre", "GRE (proto 47)", "GRE (پروتکل ۴۷)", greShape, Build{Mode: "gre"}),
+		raw(47, "gre-noise", "GRE, noise inside", "GRE با محتوای نویز", greNoise, Build{}),
+		raw(47, "gretap", "GRETAP", "GRETAP", greTapSh, Build{Mode: "gretap"}),
+		raw(47, "eoip", "EoIP (MikroTik)", "EoIP (میکروتیک)", eoipShape, Build{Mode: "eoip"}),
+		raw(115, "l2tpv3", "L2TPv3 (proto 115)", "L2TPv3 (پروتکل ۱۱۵)", l2tpShape, Build{Mode: "l2tpv3"}),
+		raw(50, "esp", "IPIP in IPsec (proto 50)", "IPIP رمزشده با IPsec", espShape, Build{Mode: "ipip", Protect: "ipsec"}),
+		raw(6, "faketcp", "FakeTCP", "FakeTCP (NeoObfs)", fakeTCPSeg, Build{Mode: "obfs", Carrier: "faketcp", Port: fakeTCPTo}),
+		raw(1, "icmp", "ICMP with real data", "ICMP با داده‌ی واقعی", icmpShape, Build{}),
+	}
+	for i := range ms {
+		switch ms[i].Name {
+		case "tcp-tiny":
+			ms[i].tiny = true
+		case "udp-junk", "wg-junk":
+			ms[i].junk = 6
+		}
+		ms[i].ID = byte(i + 1)
 	}
 	return ms
 }
@@ -148,16 +139,6 @@ func buildCatalog() []Method {
 func MethodByName(name string) (Method, bool) {
 	for _, m := range Catalog {
 		if m.Name == name {
-			return m, true
-		}
-	}
-	return Method{}, false
-}
-
-// methodByID finds a method by its wire id.
-func methodByID(id byte) (Method, bool) {
-	for _, m := range Catalog {
-		if m.ID == id {
 			return m, true
 		}
 	}

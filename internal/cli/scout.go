@@ -5,7 +5,9 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,8 +22,8 @@ func scoutCmd() *cobra.Command {
 		Use:   "scout <server|ip>",
 		Short: "Test which shapes of traffic still reach a server, each way — by real bytes, never by ping",
 		Long: "Scout sends a paired server real traffic in every shape NeoTunnel knows —\n" +
-			"plain, TLS (with an allowed name, split, or none), DNS/NTP/QUIC/WireGuard/STUN\n" +
-			"shaped UDP, and raw ICMP/IP-in-IP/GRE/ESP/FakeTCP packets — and checks which\n" +
+			"noise, TLS (several names, split, or none), DNS/NTP/QUIC/STUN shaped UDP, and\n" +
+			"the packets of its own tunnels (WireGuard, VXLAN, IPIP, GRE, 6to4, …) — and checks which\n" +
 			"ones get through and in which direction. It is for a server that has turned\n" +
 			"\"Iran access\": ping abroad is dead, yet some paths still carry bytes.\n\n" +
 			"A paired server is asked over the agent channel to answer. When that channel\n" +
@@ -90,7 +92,7 @@ func scoutPostCmd() *cobra.Command {
 				return err
 			}
 			if code == "" {
-				return fmt.Errorf("give the code scout printed: --code SC1.…")
+				return fmt.Errorf("give the code scout printed: --code SC2.…")
 			}
 			run, key, peerIP, seconds, err := manage.DecodeScoutCode(code)
 			if err != nil {
@@ -102,6 +104,8 @@ func scoutPostCmd() *cobra.Command {
 			}
 			defer post.Stop()
 			title(fmt.Sprintf("Responder up for %ds; answering only %s", seconds, peerIP))
+			stop := make(chan os.Signal, 1)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			end := time.After(time.Duration(seconds) * time.Second)
 			tick := time.NewTicker(2 * time.Second)
 			defer tick.Stop()
@@ -111,6 +115,8 @@ func scoutPostCmd() *cobra.Command {
 					time.Sleep(time.Second)
 					fmt.Println()
 					printReport(post.Report())
+					return nil
+				case <-stop: // its firewall rules go with it
 					return nil
 				case <-end:
 					fmt.Println()
@@ -122,7 +128,7 @@ func scoutPostCmd() *cobra.Command {
 			}
 		},
 	}
-	cmd.Flags().StringVar(&code, "code", "", "the SC1.… code scout printed")
+	cmd.Flags().StringVar(&code, "code", "", "the SC2.… code scout printed")
 	return cmd
 }
 
@@ -136,12 +142,18 @@ var gradeLabel = map[scout.Grade]string{
 
 func printScout(res scout.RunResult) {
 	title(fmt.Sprintf("Scout to %s (%s) — %.1fs", cmp.Or(res.Peer, res.PeerIP), res.PeerIP, res.Took))
-	fmt.Printf("  %-16s %-34s %-7s %-7s %-11s %s\n", "method", "shape", "up", "down", "grade", "speed")
+	fmt.Printf("  %-16s %-34s %-7s %-7s %-11s %s\n", "method", "shape", "up", "down", "grade", "speed / arrived")
 	for _, m := range res.Methods {
 		up, down := tally(m.Up, m.UpCount), tally(m.Down, m.DownCount)
 		speed := ""
 		if m.Mbps > 0 {
 			speed = fmt.Sprintf("%.1f Mbps", m.Mbps)
+		}
+		if m.Cat != scout.CatTCP && m.Down {
+			speed = fmt.Sprintf("%d%%", m.Arrived())
+		}
+		if m.Alt != 0 {
+			speed += fmt.Sprintf(" (on port %d)", m.Alt)
 		}
 		if m.Err != "" {
 			speed = m.Err
@@ -149,6 +161,8 @@ func printScout(res scout.RunResult) {
 		grade := gradeLabel[m.Grade]
 		if m.Skipped {
 			grade = "?  port busy"
+		} else if m.Lossy && m.Grade >= scout.GradeStable {
+			grade = "~  lossy"
 		}
 		fmt.Printf("  %-16s %-34s %-7s %-7s %-11s %s\n", m.Name, m.Label, up, down, grade, speed)
 	}

@@ -82,6 +82,35 @@ grade_of icmp | grep -Eq "stable|usable" || fail "open: icmp (real payload) did 
 grade_of gre  | grep -Eq "stable|usable" || fail "open: gre did not pass"
 pass "open path: TCP, UDP, ICMP-with-payload and GRE all pass; a tunnel is recommended"
 
+# --- Scenario 1b: a server that is not empty ---
+# Web, SSH and DNS ports are taken and its firewall drops what it doesn't
+# know (as ufw does). The methods must be tested on their own ports all the
+# same, at the panel's default 2 s; the programs there must not notice, and
+# nothing may be left behind.
+echo "== ports taken and a firewall on the far server =="
+for p in 443 80 22; do ip netns exec $EDGE python3 -m http.server $p --bind $EDGE_IP >/dev/null 2>&1 & done
+for p in 443 53 51820; do ip netns exec $EDGE python3 -c "import socket,time; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('0.0.0.0',$p)); time.sleep(60)" & done
+ip netns exec $EDGE iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ip netns exec $EDGE iptables -A INPUT -i lo -j ACCEPT
+AGENT=$(ip netns exec $EDGE ss -ltnp | grep neotunnel | sed -E 's/.*:([0-9]+) .*/\1/' | sort -u | paste -sd,)
+ip netns exec $EDGE iptables -A INPUT -p tcp -m multiport --dports "443,80,22,$AGENT" -j ACCEPT
+ip netns exec $EDGE iptables -P INPUT DROP
+rules() { ip netns exec $EDGE iptables -S INPUT; ip netns exec $EDGE nft list tables | grep -i scout || true; }
+before=$(rules)
+sleep 0.5
+( for i in $(seq 25); do ip netns exec $HUB curl -s -m 2 -o /dev/null -w '%{http_code}\n' http://$EDGE_IP:443/; sleep 0.2; done ) > "$WORK/web.out" &
+web=$!
+in_hub scout edge > "$WORK/scout.out" 2>&1 || true; cat "$WORK/scout.out"
+wait $web
+for mth in tcp-plain tcp-alt tcp-http tcp-ssh tcp-tls-sni udp-plain udp-dns udp-wg vxlan icmp ipip ipip-noise esp faketcp; do
+  grade_of "$mth" | grep -Eq "stable|usable" || fail "busy server: $mth did not pass ($(grade_of "$mth"))"
+done
+grep -q "port busy\|cut\|on port" "$WORK/scout.out" && fail "busy server: a method was not tested on its own port to the end"
+[ "$(sort -u "$WORK/web.out")" = 200 ] || fail "the web server on 443 was disturbed: $(sort "$WORK/web.out" | uniq -c)"
+[ "$(rules)" = "$before" ] || fail "firewall rules were left behind: $(rules)"
+ip netns exec $EDGE iptables -P INPUT ACCEPT
+pass "busy server: every method tested on its own port, its programs undisturbed, no rule left"
+
 # --- Scenario 2: the "Iran access" case ---
 # The filtering is on the PATH, so it is applied at hub's egress: the packets
 # never reach edge. (Dropping at edge's input would not do — the responder's
@@ -102,7 +131,7 @@ grep -q "best path that a tunnel can carry" "$WORK/scout.out" || fail "access: n
 for mth in tcp-plain tcp-tls-sni; do
   grade_of "$mth" | grep -Eq "stable|usable" || fail "access: $mth should still pass ($(grade_of "$mth"))"
 done
-for mth in icmp gre ipip 6in4; do
+for mth in icmp gre ipip 6to4; do
   grade_of "$mth" | grep -Eq "nothing" || fail "access: $mth should be dead but shows: $(grade_of "$mth")"
 done
 best=$(grep "best path that a tunnel can carry" "$WORK/scout.out" | grep -o "tcp[a-z-]*\|tlsmux\|tcpmux\|udp[a-z-]*")
@@ -122,7 +151,7 @@ api -X POST "$base$root/api/scout" -d '{"target":"127.0.0.1"}' >/dev/null; sleep
 api "$base$root/api/scout" > "$WORK/scout.out"; grep -q "not another server" "$WORK/scout.out" || fail "a loopback target was accepted"
 api -X POST "$base$root/api/scout" -d '{"target":"192.0.2.3","per_ms":500}' >/dev/null
 for i in $(seq 20); do api "$base$root/api/scout" > "$WORK/scout.out"; grep -q '"phase":"waiting"' "$WORK/scout.out" && break; sleep 0.3; done
-code=$(grep -o 'SC1\.[A-Za-z0-9_-]*' "$WORK/scout.out" | head -1)
+code=$(grep -o 'SC2\.[A-Za-z0-9_-]*' "$WORK/scout.out" | head -1)
 [ -n "$code" ] || fail "the panel gave no command for a bare IP"
 sleep 2
 in_edge scout post --code "$code" >"$WORK/post.out" 2>&1 &

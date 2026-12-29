@@ -398,12 +398,12 @@ func (c *Client) MTR(ctx context.Context, target string, rounds int) (mtr.Result
 
 // ScoutStart asks the peer to run the connectivity tester's responder for
 // seconds, answering only the initiator at peerIP. It returns what the
-// responder could open (the busy ports it could not). Peers older than the
+// responder could open; its Proto says which version answers. Peers older than the
 // tester answer ErrUnsupported.
 func (c *Client) ScoutStart(ctx context.Context, run scout.RunID, key scout.Key, peerIP string, seconds int) (scout.Report, error) {
 	var r scout.Report
 	err := c.do(ctx, "POST", "/v1/scout/start",
-		ScoutStartRequest{Run: run.String(), Key: key.String(), PeerIP: peerIP, Seconds: seconds}, &r, nil)
+		ScoutStartRequest{Run: run.String(), Key: key.String(), PeerIP: peerIP, Seconds: seconds, Proto: scout.Version}, &r, nil)
 	return r, err
 }
 

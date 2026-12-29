@@ -2,18 +2,22 @@ package scout
 
 import (
 	"context"
-	"encoding/binary"
-	"io"
+	"errors"
+	"math/rand/v2"
 	"net"
+	"os"
+	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
 // RunOptions tune a run.
 type RunOptions struct {
 	// PerMethod is how long each method transfers; the methods run in
-	// parallel, so the suite takes about this long plus the report pull.
+	// parallel, first the packets and then the TCP streams, so the suite
+	// takes about twice this long.
 	PerMethod time.Duration
 	// FrameSize is the size of each frame's bytes (header plus padding).
 	FrameSize int
@@ -41,137 +45,169 @@ func (o *RunOptions) fill() {
 	}
 }
 
+// packetEvery paces the UDP and raw methods. They measure what arrives, not
+// speed, and must not drown each other.
+const packetEvery = 10 * time.Millisecond
+
+// grace is how long replies may still come after the last packet.
+const grace = 400 * time.Millisecond
+
 // clientView is what the initiator learns about a method from its own
 // side: the replies it got back, the highest received-count a reply
 // reported (the far end confirming our frames over the return path), and
 // the bytes and timing for speed.
 type clientView struct {
+	mu        sync.Mutex
+	sent      uint32
 	down      uint32
 	farAck    uint32
 	rxBytes   uint64
-	txBytes   uint64
 	firstRTT  time.Duration
 	lastReply time.Time
 	start     time.Time
 	err       string
 }
 
+// got records a verified reply of n bytes.
+func (v *clientView) got(f Frame, n int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.lastReply = time.Now()
+	v.down++
+	v.rxBytes += uint64(n)
+	if v.down == 1 {
+		v.firstRTT = v.lastReply.Sub(v.start)
+	}
+	v.farAck = max(v.farAck, f.Acked)
+}
+
 // Run tests every method (or those in opts.Only) from this server to the
-// peer at peerIP, in parallel. report, when not nil, pulls the responder's
-// tally over the agent channel so uploads are known even when the return
-// path is filtered. The raw-IP methods run when this is a Linux build with
-// the privilege to open raw sockets; otherwise they are skipped.
+// peer at peerIP. report, when not nil, pulls the responder's tally over
+// the agent channel so uploads are known even when the return path is
+// filtered. The raw-IP methods run when this is a Linux build with the
+// privilege to open raw sockets; otherwise they are skipped.
 func Run(ctx context.Context, peerIP string, run RunID, key Key, opts RunOptions, report func() (Report, error)) RunResult {
 	opts.fill()
 	res := RunResult{Run: run.String(), PeerIP: peerIP, Started: time.Now()}
-	raw, _ := newRawTester(peerIP)
-	if raw != nil {
-		defer raw.Close()
-	}
+	seal := newSealer(run, key)
 
-	methods := Catalog
-	if len(opts.Only) > 0 {
-		pick := map[string]bool{}
-		for _, n := range opts.Only {
-			pick[n] = true
+	var methods []Method
+	for _, m := range Catalog {
+		if len(opts.Only) == 0 || slices.Contains(opts.Only, m.Name) {
+			methods = append(methods, m)
 		}
-		methods = nil
-		for _, m := range Catalog {
-			if pick[m.Name] {
-				methods = append(methods, m)
+	}
+	views := make([]*clientView, len(methods))
+	for i := range views {
+		views[i] = &clientView{}
+	}
+	// all runs the methods pick chooses, at once.
+	all := func(raw rawTester, pick func(i int) (Method, bool)) {
+		var wg sync.WaitGroup
+		for i := range methods {
+			if m, ok := pick(i); ok {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					runMethod(ctx, peerIP, seal, m, opts, raw, views[i])
+				}()
 			}
 		}
+		wg.Wait()
 	}
 
-	views := make([]clientView, len(methods))
-	var wg sync.WaitGroup
-	// Userspace methods run all at once; raw methods share one packet
-	// socket, so they run one after another (in their own goroutine, so
-	// the suite still finishes in about PerMethod plus the raw passes).
-	for i, m := range methods {
-		if m.Cat == CatRaw {
-			continue
-		}
-		wg.Add(1)
-		go func(i int, m Method) {
-			defer wg.Done()
-			views[i] = runMethod(ctx, peerIP, run, key, m, opts, raw)
-		}(i, m)
+	// Packets first, on a quiet path: the streams fill the line, and what
+	// got lost to that would look like filtering.
+	raw, _ := newRawTester(peerIP, seal)
+	all(raw, func(i int) (Method, bool) { return methods[i], methods[i].Cat != CatTCP })
+	if raw != nil {
+		raw.Close()
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	all(nil, func(i int) (Method, bool) { return methods[i], methods[i].Cat == CatTCP })
+
+	// The far end's own tally: over the agent when we have it, else in-band
+	// over a TCP method that got through.
+	var rep Report
+	alt := map[int]int{}
+	pull := func(role byte) {
+		if ctx.Err() != nil {
+			return
+		}
+		if report != nil {
+			if r, err := report(); err == nil {
+				rep, res.Tallied = r, true
+				return
+			}
+		}
 		for i, m := range methods {
-			if m.Cat != CatRaw {
+			if m.Cat != CatTCP || views[i].down == 0 {
 				continue
 			}
-			views[i] = runMethod(ctx, peerIP, run, key, m, opts, raw)
-		}
-	}()
-	wg.Wait()
-
-	// Authoritative upload tally from the far end: over the agent when we
-	// have it, else in-band over a TCP method that got through.
-	var rep Report
-	haveRep := false
-	if report != nil {
-		if r, err := report(); err == nil {
-			rep, haveRep = r, true
-		}
-	}
-	for i, m := range methods {
-		if haveRep || ctx.Err() != nil {
-			break
-		}
-		if m.Cat == CatTCP && views[i].down > 0 {
-			if r, err := fetchReport(ctx, peerIP, run, key, m); err == nil {
-				rep, haveRep = r, true
+			if p := alt[i]; p != 0 {
+				m.Port = p
+			}
+			if r, err := fetchReport(ctx, peerIP, seal, m, role); err == nil {
+				rep, res.Tallied = r, true
+				return
 			}
 		}
 	}
-	busy := map[string]bool{}
-	for _, b := range rep.Busy {
-		busy[b] = true
+	pull(RolePeek)
+
+	// A port another program has over there, and whose connections did not
+	// reach the responder: once more, on its stand-in.
+	for i, m := range methods {
+		if p := rep.Ports[portName(m.Cat, m.Port)]; p != 0 && m.Cat == CatTCP && views[i].down == 0 {
+			alt[i] = p
+			views[i] = &clientView{}
+		}
 	}
+	if len(alt) > 0 {
+		all(nil, func(i int) (Method, bool) {
+			m := methods[i]
+			m.Port = alt[i]
+			return m, m.Port != 0
+		})
+	}
+	pull(RoleReport)
 
 	res.Methods = make([]MethodResult, len(methods))
 	for i, m := range methods {
-		v := views[i]
-		mr := MethodResult{Name: m.Name, Title: m.Title, Label: m.Label, Cat: m.Cat, Port: m.Port, Proto: m.Proto, Build: m.Build, Err: v.err}
-		mr.DownCount = v.down
-		mr.Down = v.down > 0
+		v, name := views[i], portName(m.Cat, m.Port)
+		mr := MethodResult{Name: m.Name, Title: m.Title, Label: m.Label, Cat: m.Cat, Port: m.Port, Proto: m.Proto, Build: m.Build, Err: v.err,
+			Sent: v.sent, DownCount: v.down, Down: v.down > 0, Taken: slices.Contains(rep.Taken, name)}
 		// Upload: the far end's own tally if we have it, else what its
 		// replies carried back.
-		up := v.farAck
-		if haveRep {
-			if s, ok := rep.Seen[m.Name]; ok {
-				up = s.Count
-			}
+		mr.UpCount = v.farAck
+		if s, ok := rep.Seen[m.Name]; ok {
+			mr.UpCount = s.Count
 		}
-		mr.UpCount = up
-		mr.Up = up > 0
+		mr.Up = mr.UpCount > 0
+		if alt[i] != 0 && (mr.Up || mr.Down) {
+			mr.Alt = alt[i]
+		}
+		if mr.Taken { // a tunnel can't have that port either
+			mr.Build.Port = mr.Alt
+		}
 		// Durable: replies were still arriving in the last third.
-		if !v.start.IsZero() && !v.lastReply.IsZero() {
-			cutoff := v.start.Add(opts.PerMethod * 2 / 3)
-			mr.Durable = v.lastReply.After(cutoff)
-		}
-		if v.rxBytes > 0 && v.down > 4 {
-			secs := opts.PerMethod.Seconds()
-			if secs > 0 {
-				mr.Mbps = float64(v.rxBytes*8) / 1e6 / secs
-			}
+		mr.Durable = v.down > 0 && v.lastReply.After(v.start.Add(opts.PerMethod*2/3))
+		if v.down > 0 {
 			mr.RTTms = float64(v.firstRTT.Microseconds()) / 1000
+		}
+		if m.Cat == CatTCP {
+			if v.down > 4 {
+				mr.Mbps = float64(v.rxBytes*8) / 1e6 / opts.PerMethod.Seconds()
+			}
+		} else if v.sent > 0 {
+			mr.Lossy = mr.Down && float64(v.down) < 0.8*float64(v.sent)
 		}
 		// Another program holds this port over there: whatever answered was
 		// not the responder, so the method says nothing about the path.
-		if mr.Skipped = !mr.Up && !mr.Down && busy[m.busyName()]; mr.Skipped {
+		if mr.Skipped = !mr.Up && !mr.Down && slices.Contains(rep.Busy, name); mr.Skipped {
 			mr.Err = ""
 		}
 		mr.grade()
 		res.Methods[i] = mr
-	}
-	if haveRep {
-		res.Tallied = true
 	}
 	res.pickBest()
 	res.Took = time.Since(res.Started).Seconds()
@@ -179,73 +215,70 @@ func Run(ctx context.Context, peerIP string, run RunID, key Key, opts RunOptions
 }
 
 func (r *RunResult) pickBest() {
-	best := -1
+	var best *MethodResult
 	for i := range r.Methods {
 		m := &r.Methods[i]
 		if m.Build.Mode == "" || m.Grade < GradeStable {
 			continue
 		}
-		if best < 0 || m.Grade > r.Methods[best].Grade ||
-			(m.Grade == r.Methods[best].Grade && m.Mbps > r.Methods[best].Mbps) {
-			best = i
+		if best == nil || best.Lossy && !m.Lossy ||
+			best.Lossy == m.Lossy && (m.Grade > best.Grade || m.Grade == best.Grade && m.Mbps > best.Mbps) {
+			best = m
 		}
 	}
-	if best >= 0 {
-		r.Best = r.Methods[best].Name
+	if best != nil {
+		r.Best = best.Name
 	}
 }
 
-// busyName is how the responder names this method's port when it is taken.
-func (m Method) busyName() string {
-	switch m.Cat {
-	case CatTCP:
-		return "tcp/" + strconv.Itoa(m.Port)
-	case CatUDP:
-		return "udp/" + strconv.Itoa(m.Port)
-	}
-	return ""
-}
-
-// runMethod transfers one method for opts.PerMethod and returns what the
-// initiator saw.
-func runMethod(ctx context.Context, peerIP string, run RunID, key Key, m Method, opts RunOptions, raw rawTester) clientView {
-	var v clientView
+// runMethod transfers one method for opts.PerMethod and records in v what
+// the initiator saw.
+func runMethod(ctx context.Context, peerIP string, s *sealer, m Method, opts RunOptions, raw rawTester, v *clientView) {
 	v.start = time.Now()
-	switch m.Cat {
-	case CatTCP:
-		runTCP(ctx, peerIP, run, key, m, opts, &v)
-	case CatUDP:
-		runUDP(ctx, peerIP, run, key, m, opts, &v)
-	case CatRaw:
-		if raw == nil {
-			v.err = "در این سیستم پشتیبانی نمی‌شود (نیاز به لینوکس و root)"
-			return v
-		}
-		n, err := raw.probe(m, run, key, 200)
-		if err != nil {
+	switch {
+	case m.Cat == CatTCP:
+		runTCP(ctx, peerIP, s, m, opts, v)
+	case m.Cat == CatUDP:
+		runUDP(ctx, peerIP, s, m, opts, v)
+	case raw == nil:
+		v.err = "نیاز به لینوکس، root و IPv4 دارد"
+	default:
+		if err := raw.probe(ctx, m, opts, v); err != nil {
 			v.err = err.Error()
 		}
-		v.down = n
-		v.farAck = n
-		if n > 0 {
-			v.lastReply = time.Now()
-		}
 	}
-	return v
 }
 
-func runTCP(ctx context.Context, peerIP string, run RunID, key Key, m Method, opts RunOptions, v *clientView) {
-	d := net.Dialer{Timeout: opts.dialTimeout()}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(peerIP, strconv.Itoa(m.Port)))
+// dialTest connects from one of the test's source ports, so the responder
+// can tell the connection from others to the same port.
+func dialTest(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+	var err error
+	for range 8 {
+		var c net.Conn
+		d := net.Dialer{Timeout: timeout, LocalAddr: &net.TCPAddr{Port: testPortFrom + rand.IntN(testPortTo-testPortFrom+1)}}
+		if c, err = d.DialContext(ctx, "tcp", addr); err == nil {
+			return c, nil
+		}
+		var se *os.SyscallError // the source port is in use
+		if !errors.As(err, &se) || se.Syscall != "bind" && se.Syscall != "connect" || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+			break
+		}
+	}
+	return nil, err
+}
+
+func runTCP(ctx context.Context, peerIP string, s *sealer, m Method, opts RunOptions, v *clientView) {
+	c, err := dialTest(ctx, net.JoinHostPort(peerIP, strconv.Itoa(m.Port)), opts.dialTimeout())
 	if err != nil {
 		v.err = err.Error()
 		return
 	}
 	defer c.Close()
-	deadline := time.Now().Add(opts.PerMethod)
+	v.start = time.Now()
+	deadline := v.start.Add(opts.PerMethod)
 	c.SetDeadline(deadline)
-
-	if err := openShape(c, m); err != nil {
+	t := newStream(c, s)
+	if err := t.dial(m); err != nil {
 		v.err = err.Error()
 		return
 	}
@@ -254,89 +287,34 @@ func runTCP(ctx context.Context, peerIP string, run RunID, key Key, m Method, op
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		br := make([]byte, 2)
-		buf := make([]byte, opts.FrameSize+64)
 		for {
-			if _, err := io.ReadFull(c, br); err != nil {
+			b, err := t.read()
+			if err != nil {
 				return
 			}
-			n := int(binary.BigEndian.Uint16(br))
-			if n < HeaderLen || n > len(buf) {
-				return
+			if f, err := Decode(b, s.key, s.run); err == nil && f.Role == RoleReply {
+				v.got(f, len(b))
 			}
-			if _, err := io.ReadFull(c, buf[:n]); err != nil {
-				return
-			}
-			f, err := Decode(buf[:n], key, run)
-			if err != nil || f.Role != RoleReply {
-				continue
-			}
-			v.down++
-			v.rxBytes += uint64(n) + 2
-			if v.down == 1 {
-				v.firstRTT = time.Since(v.start)
-			}
-			if f.Acked > v.farAck {
-				v.farAck = f.Acked
-			}
-			v.lastReply = time.Now()
 		}
 	}()
 
 	frame := make([]byte, opts.FrameSize)
-	out := make([]byte, 2+opts.FrameSize)
-	binary.BigEndian.PutUint16(out, uint16(opts.FrameSize))
 	var seq uint32
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		seq++
-		fr := Frame{Method: m.ID, Role: RoleProbe, Run: run, Seq: seq}
-		fr.Encode(frame, key)
-		copy(out[2:], frame)
-		if _, err := c.Write(out); err != nil {
-			break
-		}
-		v.txBytes += uint64(len(out))
-		if opts.maxFrames > 0 && seq >= opts.maxFrames {
+		Frame{Method: m.ID, Role: RoleProbe, Run: s.run, Seq: seq}.Encode(frame, s.key)
+		if t.write(frame) != nil || opts.maxFrames > 0 && seq >= opts.maxFrames {
 			break
 		}
 	}
 	if opts.maxFrames == 0 {
-		c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		c.SetReadDeadline(time.Now().Add(grace))
 	}
 	<-done
+	v.sent = seq
 }
 
-// openShape sends a TCP method's shaping prelude, length-prefixed, maybe
-// split into two writes.
-func openShape(c net.Conn, m Method) error {
-	var prelude []byte
-	if m.tcpPrelude != nil {
-		prelude = m.tcpPrelude()
-	}
-	hdr := make([]byte, 2)
-	binary.BigEndian.PutUint16(hdr, uint16(len(prelude)))
-	if _, err := c.Write(hdr); err != nil {
-		return err
-	}
-	return writeMaybeSplit(c, prelude, m.tcpSplit)
-}
-
-func writeMaybeSplit(c net.Conn, b []byte, split int) error {
-	if split <= 0 || split >= len(b) {
-		_, err := c.Write(b)
-		return err
-	}
-	// Cut near the middle so a name in the hello straddles the two writes.
-	cut := len(b) / 2
-	if _, err := c.Write(b[:cut]); err != nil {
-		return err
-	}
-	time.Sleep(15 * time.Millisecond)
-	_, err := c.Write(b[cut:])
-	return err
-}
-
-func runUDP(ctx context.Context, peerIP string, run RunID, key Key, m Method, opts RunOptions, v *clientView) {
+func runUDP(ctx context.Context, peerIP string, s *sealer, m Method, opts RunOptions, v *clientView) {
 	d := net.Dialer{Timeout: opts.dialTimeout()}
 	c, err := d.DialContext(ctx, "udp", net.JoinHostPort(peerIP, strconv.Itoa(m.Port)))
 	if err != nil {
@@ -344,64 +322,58 @@ func runUDP(ctx context.Context, peerIP string, run RunID, key Key, m Method, op
 		return
 	}
 	defer c.Close()
-	deadline := time.Now().Add(opts.PerMethod)
+	c.SetReadDeadline(time.Now().Add(opts.PerMethod + grace))
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := make([]byte, opts.FrameSize+64)
+		buf := make([]byte, 4096)
 		for {
-			c.SetReadDeadline(deadline)
 			n, err := c.Read(buf)
-			if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			if n < 1 {
+			if err != nil { // "port unreachable" from the far kernel ends nothing
+				time.Sleep(time.Millisecond)
 				continue
 			}
-			skip := 1 + int(buf[0])
-			if skip+HeaderLen > n {
-				continue
+			if f, _, ok := s.parse(m, buf[:n]); ok && f.Role == RoleReply {
+				v.got(f, n)
 			}
-			f, err := Decode(buf[skip:n], key, run)
-			if err != nil || f.Role != RoleReply {
-				continue
-			}
-			v.down++
-			v.rxBytes += uint64(n)
-			if v.down == 1 {
-				v.firstRTT = time.Since(v.start)
-			}
-			if f.Acked > v.farAck {
-				v.farAck = f.Acked
-			}
-			v.lastReply = time.Now()
 		}
 	}()
-
-	var seq uint32
-	for time.Now().Before(deadline) {
-		seq++
-		var prefix []byte
-		if m.udpPrefix != nil {
-			prefix = m.udpPrefix(seq)
-		}
-		if len(prefix) > 255 {
-			prefix = prefix[:255]
-		}
-		dg := make([]byte, 1+len(prefix)+opts.FrameSize)
-		dg[0] = byte(len(prefix))
-		copy(dg[1:], prefix)
-		fr := Frame{Method: m.ID, Role: RoleProbe, Run: run, Seq: seq}
-		fr.Encode(dg[1+len(prefix):], key)
-		if _, err := c.Write(dg); err != nil {
-			break
-		}
-		v.txBytes += uint64(len(dg))
-		if opts.maxFrames > 0 && seq >= opts.maxFrames {
-			break
-		}
-		time.Sleep(2 * time.Millisecond) // ~500 datagrams a second
+	decoy := func() { c.Write(randBytes(40 + rand.IntN(400))) }
+	for range m.junk {
+		decoy()
+		sleep(ctx, packetEvery/2)
 	}
+	pace(ctx, opts, v, func(seq uint32) {
+		if m.junk > 0 && seq%5 == 0 {
+			decoy()
+		}
+		c.Write(s.packet(m, Frame{Method: m.ID, Role: RoleProbe, Seq: seq}, opts.FrameSize))
+	})
 	<-done
+}
+
+// pace calls send every packetEvery for as long as a method runs.
+func pace(ctx context.Context, opts RunOptions, v *clientView, send func(seq uint32)) {
+	tick := time.NewTicker(packetEvery)
+	defer tick.Stop()
+	end := time.Now().Add(opts.PerMethod)
+	for seq := uint32(1); time.Now().Before(end) && ctx.Err() == nil; seq++ {
+		send(seq)
+		v.sent = seq
+		if opts.maxFrames > 0 && seq >= opts.maxFrames {
+			return
+		}
+		<-tick.C
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
 }

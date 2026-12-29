@@ -31,8 +31,9 @@ import (
 	"errors"
 )
 
-// Version is the token layout; a responder ignores frames of another.
-const Version = 1
+// Version is the wire format, shapes included; both servers must run the
+// same one. A responder ignores frames of another.
+const Version = 2
 
 // Role tells a probe (from the initiator) apart from a reply (from the
 // responder). It lives inside the signed header so a raw method's kernel
@@ -41,11 +42,13 @@ const Version = 1
 //
 // RoleReport, on a TCP method's stream, asks the responder for its whole
 // tally in-band. That is how a run started by hand, with no agent channel,
-// still learns which uploads arrived although no reply came back.
+// still learns which uploads arrived although no reply came back. It ends
+// the run on the responder; RolePeek asks the same without ending it.
 const (
 	RoleProbe  = 0
 	RoleReply  = 1
 	RoleReport = 2
+	RolePeek   = 3
 )
 
 // HeaderLen is the signed part plus the tag: a frame is never shorter.

@@ -22,6 +22,7 @@ type ScoutStartRequest struct {
 	Key     string `json:"key"`     // the run key (hex)
 	PeerIP  string `json:"peer_ip"` // the initiator's public IP: the only source answered
 	Seconds int    `json:"seconds"` // how long to listen
+	Proto   int    `json:"proto"`   // the initiator's scout.Version
 }
 
 var (
@@ -33,6 +34,10 @@ func (s *Server) scoutStart(w http.ResponseWriter, r *http.Request) {
 	var req ScoutStartRequest
 	if err := readJSON(r, &req); err != nil {
 		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Proto != scout.Version {
+		fail(w, http.StatusBadRequest, errors.New("the tester here is another version; update NeoTunnel on both servers"))
 		return
 	}
 	run, err := scout.ParseRunID(req.Run)

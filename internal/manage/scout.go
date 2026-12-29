@@ -73,16 +73,16 @@ type scoutCode struct {
 // encodeCode packs a manual-responder code.
 func encodeCode(c scoutCode) string {
 	b, _ := json.Marshal(c)
-	return "SC1." + base64.RawURLEncoding.EncodeToString(b)
+	return "SC2." + base64.RawURLEncoding.EncodeToString(b)
 }
 
 // DecodeScoutCode unpacks a `scout post` code into its run, key, initiator
 // IP and duration.
 func DecodeScoutCode(s string) (run scout.RunID, key scout.Key, peerIP string, seconds int, err error) {
 	var c scoutCode
-	raw := s
-	if len(s) > 4 && s[:4] == "SC1." {
-		raw = s[4:]
+	raw, ok := strings.CutPrefix(s, "SC2.")
+	if !ok {
+		return run, key, "", 0, errors.New("this code is not from this version of the tester; update both servers")
 	}
 	b, e := base64.RawURLEncoding.DecodeString(raw)
 	if e != nil {
@@ -185,7 +185,17 @@ func Scout(ctx context.Context, id *identity.Identity, target string, opts scout
 		phase("agent")
 		c, err := agent.ToPeerFor(id, *p, 10*time.Second)
 		if err == nil {
-			_, err = c.ScoutStart(ctx, run, key, ourIP, 120)
+			var rep scout.Report
+			rep, err = c.ScoutStart(ctx, run, key, ourIP, 180)
+			if err == nil && rep.Proto != scout.Version {
+				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				c.ScoutStop(sctx)
+				cancel()
+				return scout.RunResult{}, fmt.Errorf("the tester on %s is another version; update NeoTunnel on both servers", p.Name)
+			}
+			if err != nil && strings.Contains(err.Error(), "is another version") {
+				return scout.RunResult{}, err
+			}
 		}
 		if err == nil {
 			defer func() {
